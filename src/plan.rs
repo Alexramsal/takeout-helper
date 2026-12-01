@@ -7,7 +7,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub fn preview(input: &Path, output: &Path) -> io::Result<Value> {
+    inventory(input, output, true)
+}
+
 pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
+    inventory(input, output, false)
+}
+
+fn inventory(input: &Path, output: &Path, preview: bool) -> io::Result<Value> {
     let mut directories = vec![input.to_owned()];
     let mut media = Vec::new();
     let mut sidecars = HashSet::new();
@@ -41,8 +49,14 @@ pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
     for path in media {
         let relative = report_path(input, &path)?;
         let matched_sidecar = find_sidecar(&path, &sidecars);
-        let (capture_timestamp, capture_status) = capture_time(matched_sidecar.map(PathBuf::as_path));
+        let (mut capture_timestamp, mut capture_status) = capture_time(matched_sidecar.map(PathBuf::as_path));
         let filename = relative.rsplit('/').next().expect("media path has a filename");
+        if preview && capture_timestamp.is_none() {
+            if let Some((timestamp, source)) = crate::capture::fallback(&path, filename) {
+                capture_timestamp = Some(timestamp);
+                capture_status = source;
+            }
+        }
         let sidecar = matched_sidecar
             .map(|path| report_path(input, path))
             .transpose()?;

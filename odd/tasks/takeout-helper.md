@@ -14,6 +14,7 @@ S8. "Duplicados SHA-256; informar, no borrar."
 S9. "Cronológica: YYYY/MM."
 S10. "Álbumes: Albums/<nombre>/."
 S11. "Ambas: biblioteca cronológica + referencias/enlaces; copias solo si no hay opción segura."
+S12. "Fecha: JSON, EXIF/XMP, nombre, sistema. Incertidumbre: `date-unknown/`."
 
 ## Tasks
 - T1 | S1-S4 | inline | complete | Parser rejects `run` without `--copy` and validates required paths
@@ -28,6 +29,7 @@ S11. "Ambas: biblioteca cronológica + referencias/enlaces; copias solo si no ha
 - T2b.album-copy | S4,S5,S6,S10 | inline | complete | Verified album export with chronological default; risk item 3; evidence in L27–L28.
 - T2b.2 | S5-S10 | inline | pending | Other date sources, manifest, copy, verification, output layouts
 - T3 | S3–S6,S8–S11 | inline | complete | Combined export and album memberships; risk items 3, 4; evidence in L30–L31.
+- T3.date | S2,S7,S12 | inline | complete | Read-only capture-date fallback preview; risk item 3; evidence in L33–L34.
 - T4 | GUI | inline | pending | Tauri UI after core proof
 
 ## Log
@@ -62,3 +64,6 @@ L28. Discarded the first verifier result after workspace interference; intended 
 L29. “Implementar la salida combinada con una copia cronológica y referencias seguras por álbum. Probar con archivos sintéticos que SQLite conserva varias pertenencias por foto y que la reanudación no duplica ni sobrescribe archivos.” Combined mode groups identical bytes by SHA-256, prefers a dated representative, and links album paths to the verified chronological copy, never to the source. Add membership schema only in combined mode.
 L30. RED: combined CLI fixture failed because `both` was rejected. GREEN: 16 locked offline tests passed in the isolated candidate. Fixture checks a dated chronological copy, two same-inode album paths, two SQLite memberships, original bytes, conflict preservation, the simulated link/commit gap, and a repeat run with no new media entries. Baseline 6c70235 matched stdout/stderr/exit for eight prior CLI invocations after normalizing the intentional help addition. Rustfmt unavailable; independent verification pending.
 L31. Independent isolated verification returned no blockers and confirmed baseline compatibility. Parent confirmed all six changed files matched the isolated candidate before log closure and reran the combined conflict/restart fixture (1 passed). RDD off. Next unit: date fallback.
+L32. “Implementar la prioridad JSON → EXIF/XMP → nombre → sistema en plan y probar con fixtures la precedencia, date-unknown y que no se escriban archivos.” Apply only to plan; existing run/resume path policy stays unchanged until library paths can be pinned safely. No new dependencies.
+L33. RED: malformed JSON fixture received invalid_sidecar rather than exif. GREEN: 17 locked offline tests passed. Fixture proved source precedence, UTC offset conversion, invalid-date fallback, date-unknown, unchanged inputs and absent output. Six prior help/run/verify invocations matched baseline 63c1212 stdout/stderr/exit. No dependencies; rustfmt unavailable; independent verification pending.
+L34. Independent verification reported no blockers for S2, S7 and S12. Parent matched all six candidate files to the isolated snapshot and reran the date precedence fixture (1 passed). RDD off. Export destinations unchanged.

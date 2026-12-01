@@ -8,6 +8,11 @@ impl Drop for Fixture {
     }
 }
 
+fn set_modified(path: &std::path::Path, modified: SystemTime) {
+    fs::File::options().write(true).open(path).unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
+}
+
 #[test]
 fn plan_reports_media_sidecars_and_duplicates_without_writes() {
     let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
@@ -26,6 +31,7 @@ fn plan_reports_media_sidecars_and_duplicates_without_writes() {
     ];
     for (name, bytes) in files {
         fs::write(album.join(name), bytes).unwrap();
+        set_modified(&album.join(name), SystemTime::UNIX_EPOCH);
     }
 
     let result = Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
@@ -103,7 +109,8 @@ fn plan_previews_albums_and_disambiguates_paths_without_writes() {
     for (name, bytes) in sources {
         let path = photos.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
+        fs::write(&path, bytes).unwrap();
+        set_modified(&path, SystemTime::UNIX_EPOCH);
     }
     fs::create_dir(&output).unwrap();
     fs::write(output.join("keep.txt"), b"unchanged").unwrap();
@@ -566,4 +573,71 @@ fn combined_layout_preserves_memberships_and_resumes_without_duplicate_copies() 
         assert_eq!(fs::read(input.join("Google Photos").join(folder).join("a.jpg")).unwrap(), b"same photo");
     }
     assert_eq!(fs::read(sidecar).unwrap(), br#"{"photoTakenTime":{"timestamp":"1577881800"}}"#);
+}
+
+#[test]
+fn plan_resolves_capture_sources_in_order_without_writes() {
+    use std::time::Duration;
+
+    fn segment(marker: u8, payload: &[u8], jpeg: &mut Vec<u8>) {
+        jpeg.extend([255, marker]);
+        jpeg.extend(((payload.len() + 2) as u16).to_be_bytes());
+        jpeg.extend(payload);
+    }
+
+    let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let fixture = Fixture(std::env::temp_dir().join(format!("takeout-dates-{}-{id}", std::process::id())));
+    let input = fixture.0.join("Takeout");
+    let output = fixture.0.join("Fotos");
+    fs::create_dir_all(&input).unwrap();
+    let mut jpeg = vec![255, 216];
+    let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0".to_vec();
+    exif.extend(b"\x01\0\x69\x87\x04\0\x01\0\0\0\x1a\0\0\0\0\0\0\0");
+    exif.extend(b"\x01\0\x03\x90\x02\0\x14\0\0\0\x2c\0\0\0\0\0\0\0");
+    exif.extend(b"2021:04:05 06:07:08\0");
+    segment(225, &exif, &mut jpeg);
+    let xmp = b"http://ns.adobe.com/xap/1.0/\0<rdf:Description xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' xmlns:xmp='http://ns.adobe.com/xap/1.0/' xmp:CreateDate='2022-05-06T01:02:03+02:00'/>";
+    segment(225, xmp, &mut jpeg);
+    jpeg.extend([255, 217]);
+    let mut xmp_jpeg = vec![255, 216];
+    segment(225, xmp, &mut xmp_jpeg);
+    xmp_jpeg.extend([255, 217]);
+    let files = [
+        ("20190101_101112_json.jpg", jpeg.as_slice(), "takeout", "2020/01/2020-01-01_12-30-00"),
+        ("20190102_101112_exif.jpg", jpeg.as_slice(), "exif", "2021/04/2021-04-05_06-07-08"),
+        ("20190103_101112_xmp.jpg", xmp_jpeg.as_slice(), "xmp", "2022/05/2022-05-05_23-02-03"),
+        ("IMG_20190228_101112.jpg", b"plain".as_slice(), "filename", "2019/02/2019-02-28_10-11-12"),
+        ("IMG_20190229_101112.jpg", b"plain".as_slice(), "filesystem", "2000/01/2000-01-01_00-00-00"),
+        ("unknown.jpg", b"plain".as_slice(), "missing_sidecar", "date-unknown"),
+    ];
+    let mtime = |name| SystemTime::UNIX_EPOCH + Duration::from_secs(if name == "unknown.jpg" { 0 } else { 946_684_800 });
+    for (name, bytes, _, _) in files {
+        let path = input.join(name);
+        fs::write(&path, bytes).unwrap();
+        set_modified(&path, mtime(name));
+    }
+    let sidecar = |name: &str| input.join(format!("{name}.json"));
+    fs::write(sidecar(files[0].0), br#"{"photoTakenTime":{"timestamp":"1577881800"}}"#).unwrap();
+    fs::write(sidecar(files[1].0), b"malformed").unwrap();
+    let run = || Command::new(env!("CARGO_BIN_EXE_takeout-helper")).args(["plan", "--input"])
+        .arg(&input).arg("--output").arg(&output).output().unwrap();
+    let report = run();
+    assert!(report.status.success());
+    assert!(report.stderr.is_empty());
+    assert_eq!(report.stdout, run().stdout);
+    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    let records = report["files"].as_array().unwrap();
+    assert_eq!(records.len(), files.len());
+    for (name, bytes, source, prefix) in files {
+        let record = records.iter().find(|row| row["path"] == name).unwrap();
+        assert_eq!(record["capture_status"], source, "{name}");
+        let separator = if prefix == "date-unknown" { "/" } else { "_" };
+        assert_eq!(record["proposed_destination"], format!("{prefix}{separator}{name}"));
+        assert_eq!(fs::read(input.join(name)).unwrap(), bytes);
+        assert_eq!(fs::metadata(input.join(name)).unwrap().modified().unwrap(), mtime(name));
+    }
+    assert_eq!(fs::read(sidecar(files[0].0)).unwrap(), br#"{"photoTakenTime":{"timestamp":"1577881800"}}"#);
+    assert_eq!(fs::read(sidecar(files[1].0)).unwrap(), b"malformed");
+    assert_eq!(fs::read_dir(&input).unwrap().count(), files.len() + 2);
+    assert!(!output.exists());
 }
