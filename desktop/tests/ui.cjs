@@ -19,6 +19,7 @@ let reject = false;
 let finish;
 let cancelCalls = 0;
 let exportCalls = 0;
+let notifyExport;
 const controls = [{}, {}, {}];
 const context = {
   document: { getElementById: element, createElement: node, querySelectorAll: () => controls },
@@ -30,8 +31,16 @@ const context = {
       assert.equal(args.layout, 'both');
       assert.equal(args.writeCaptureDate, true);
       exportCalls++;
+      notifyExport = args.progress.onmessage;
+      if (exportCalls === 1) return null;
+      args.progress.onmessage('copying');
+      assert.equal(element('export-progress').hidden, false);
+      assert.match(element('status').textContent, /^Copying/);
+      args.progress.onmessage('verifying');
+      assert.match(element('status').textContent, /^Verifying/);
+      assert.doesNotMatch(element('status').textContent, /entries verified/);
       if (exportCalls === 3) throw 'Export finished, but verification found issues';
-      return exportCalls === 1 ? null : { copied: 2, reused: 0, verified: 4 };
+      return { copied: 2, reused: 0, verified: 4 };
     }
     assert.equal(name, 'preview');
     assert.equal(args.input, '/fixture/source');
@@ -94,10 +103,13 @@ const context = {
   assert.equal(exportCalls, 1);
   assert.match(element('status').textContent, /declined.*No files were written/);
   await exportButton.click();
+  notifyExport('verifying');
   assert.match(element('status').textContent, /Copied: 2.*verified: 4/);
+  assert.equal(element('export-progress').hidden, true);
   await exportButton.click();
   assert.match(element('error').textContent, /verification found issues/);
   assert.equal(element('status').textContent, '');
+  assert.equal(element('export-progress').hidden, true);
   element('write-capture-date').checked = false;
   element('write-capture-date').change();
   assert.match(element('metadata-preview').textContent, /Preserve/);
@@ -107,5 +119,5 @@ const context = {
   assert.equal(element('results').hidden, true);
   assert.match(element('error').textContent, /not writable/);
   assert.equal(element('analyze').disabled, false);
-  console.log('Folder selection, cancellation, layout and metadata previews, space warnings, export confirmation and verification errors passed');
+  console.log('Folder selection, cancellation, layout and metadata previews, space warnings, export confirmation, progress phases and verification errors passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

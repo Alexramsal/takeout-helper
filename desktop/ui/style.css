@@ -24,3 +24,8 @@ button:focus-visible { outline: 3px solid #ffd08d; outline-offset: 3px; }
 @media (prefers-reduced-motion: no-preference) {
   #scan-progress:indeterminate { visibility: visible; }
 }
+
+#export-progress:not([hidden]) { display: block; width: 100%; accent-color: #a9e3b8; }
+@media (prefers-reduced-motion: reduce) {
+  #export-progress:indeterminate { visibility: hidden; }
+}

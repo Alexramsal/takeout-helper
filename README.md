@@ -80,7 +80,7 @@ The read-only chronological preview groups media by UTC year and month, using th
 
 The export options preview chronological, album-only, or combined output, including estimated media bytes and the effect of adding missing capture-date metadata to new JPEG copies. Changing an option does not rescan or write files. Estimates do not account for existing copies or filesystem overhead; changing options does not start a copy.
 
-**Copiar y verificar** opens a native confirmation showing the source, destination, layout, and metadata policy. Selecting No or closing the dialog does not write anything. After confirmation, the app uses the CLI copy engine and checks all registered destination entries against their SHA-256 hashes. A failed operation may leave completed copies and SQLite progress in place; nothing is rolled back. Pause and resume controls are not yet available in the desktop app.
+**Copiar y verificar** opens a native confirmation showing the source, destination, layout, and metadata policy. Selecting No or closing the dialog does not write anything. After confirmation, the app uses the CLI copy engine and checks all registered destination entries against their SHA-256 hashes. The status shows copying and verification separately, without estimating a percentage. Success appears only after verification passes. A failed operation may leave completed copies and SQLite progress in place; nothing is rolled back. Pause and resume controls are not yet available in the desktop app.
 
 The desktop crate has a separate lockfile; the CLI still builds with its existing Rust toolchain. On Linux, install the [Tauri build prerequisites](https://v2.tauri.app/start/prerequisites/) and use Rust 1.97.1 or later. For the versioned Ubuntu toolchain:
 

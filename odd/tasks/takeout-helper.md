@@ -23,6 +23,8 @@ S16. "Plan: vista anual/mensual; elegir salida, metadata, copia." This unit cove
 
 S17. “Conectar «Copiar y verificar» al núcleo Rust con confirmación explícita. Probar con un fixture que rechazar la confirmación no escribe nada y que aceptarla copia sin sobrescribir, conserva los originales y verifica los hashes.”
 
+S18. “Conectar la copia y la verificación a indicadores de progreso y probar con un fixture que la GUI distingue ambas fases y solo anuncia éxito cuando coinciden los hashes.”
+
 ## Tasks
 - T1 | S1-S4 | inline | complete | Parser rejects `run` without `--copy` and validates required paths
 - T2a | S2,S5,S7,S8 | inline | complete | `1385d71`: read-only media inventory, sidecar filenames, SHA-256, JSON stdout
@@ -45,6 +47,8 @@ S17. “Conectar «Copiar y verificar» al núcleo Rust con confirmación explí
 - T4.timeline | S2,S16 | inline | complete | Read-only annual/monthly view; evidence L49.
 - T4.options | S2,S16 | inline | complete | Read-only layout and JPEG metadata options; evidence L51.
 - T4.copy | S17 | inline | complete | Evidence L53; Risk items 2 and 4: consent before filesystem writes, shared job gate.
+
+- T4.progress | S18 | inline | complete | Evidence L55; commit subject `feat: show desktop export progress`.
 
 ## Log
 L1. User request: implement the active Takeout Helper goal.
@@ -100,3 +104,5 @@ L50. Linux desktop binary built with locked offline dependencies. Existing X11 k
 L51. “Añadir al plan los controles de diseño de salida y metadatos. Probar con un fixture que cambiar esas opciones actualiza la vista previa sin escribir en origen ni destino.” RED: missing layout summary. GREEN: desktop 3/3, CLI 20/20, Node fixture updates the three layouts, space warning and date policy without extra IPC. Rust fixture preserves source bytes and leaves destination empty. Linux build offline; controls not exercised with native keyboard or screen reader. No change to CLI/core or copy behavior.
 L52. “Conectar «Copiar y verificar» al núcleo Rust con confirmación explícita. Probar con un fixture que rechazar la confirmación no escribe nada y que aceptarla copia sin sobrescribir, conserva los originales y verifica los hashes.”
 L53. RED: export_with_confirmation missing. GREEN: desktop 10/10 including six independent probes, CLI 20/20, Node UI IPC fixture. Native Linux dialog No kept destination empty; Yes produced a copy, manifest, and JSON report, with original intact and CLI verify ok: 1 (SHA-256 of abc). Independent verification found no blockers; no race-proof guarantee. RDD off. Rollback boundary: desktop export command, CTA, fixtures and README export paragraph; CLI/core unchanged.
+L54. “Conectar la copia y la verificación a indicadores de progreso y probar con un fixture que la GUI distingue ambas fases y solo anuncia éxito cuando coinciden los hashes.” RED: the Node fixture did not receive export phase events.
+L55. GREEN: desktop 11/11, CLI 20/20, Node fixture observed both phase messages in order, rejected a success message on failure, and ignored a late phase after completion. Rust fixture modified the copied bytes at verification start and correctly reported 1 changed; original intact. Native Linux build offline; No left destination empty, Yes displayed the verification summary and independent CLI verify returned ok: 1. Native transient phase rendering and screen-reader announcements not observed. RDD off. Rollback boundary: desktop export phase notifications, indicator, fixtures and documentation; core unchanged.

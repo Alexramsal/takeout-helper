@@ -126,10 +126,24 @@ get('copy-and-verify').addEventListener('click', async () => {
   updateControls();
   get('error').textContent = '';
   get('status').textContent = 'Confirm the export to start copying and verification.';
+  const bar = get('export-progress');
+  const progress = new core.Channel();
+  let receiving = true;
+  progress.onmessage = phase => {
+    if (!receiving) return;
+    if (phase === 'copying') {
+      get('status').textContent = 'Copying files…';
+    } else if (phase === 'verifying') {
+      get('status').textContent = 'Verifying library hashes…';
+    } else {
+      return;
+    }
+    bar.hidden = false;
+  };
   try {
     const result = await core.invoke('copy_and_verify', {
       input: folders.source, output: folders.destination, layout: get('layout').value,
-      writeCaptureDate: get('write-capture-date').checked,
+      writeCaptureDate: get('write-capture-date').checked, progress,
     });
     get('status').textContent = result === null ? 'Export declined. No files were written.'
       : `Copied: ${result.copied}. Reused: ${result.reused}. Library entries verified: ${result.verified}.`;
@@ -137,6 +151,8 @@ get('copy-and-verify').addEventListener('click', async () => {
     get('status').textContent = '';
     get('error').textContent = String(error);
   } finally {
+    receiving = false;
+    bar.hidden = true;
     busy = false;
     updateControls();
     get('copy-and-verify').focus();
