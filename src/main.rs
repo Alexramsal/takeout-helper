@@ -1,4 +1,5 @@
 mod copy;
+mod manifest;
 mod plan;
 
 use std::{env, io, path::PathBuf, process::ExitCode};

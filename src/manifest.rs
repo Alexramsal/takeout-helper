@@ -1,0 +1,89 @@
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use std::{fs, io, path::Path, time::Duration};
+
+const APPLICATION_ID: i32 = 0x544B4F54; // TKOT
+pub const FILENAME: &str = "takeout-manifest.sqlite";
+
+pub fn db_error(error: rusqlite::Error) -> io::Error {
+    io::Error::other(format!("SQLite manifest: {error}"))
+}
+
+pub fn open(output: &Path) -> io::Result<Connection> {
+    let path = output.join(FILENAME);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return Err(io::Error::other("Manifest path is not a regular file"));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut db = Connection::open(path).map_err(db_error)?;
+    db.busy_timeout(Duration::from_secs(30)).map_err(db_error)?;
+    db.pragma_update(None, "synchronous", "FULL").map_err(db_error)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+    let id: i32 = tx.pragma_query_value(None, "application_id", |row| row.get(0)).map_err(db_error)?;
+    let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(db_error)?;
+    if id == 0 && version == 0 {
+        let objects: i64 = tx.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0)).map_err(db_error)?;
+        if objects != 0 {
+            return Err(io::Error::other("File is not a Takeout manifest"));
+        }
+        tx.execute_batch(
+            "CREATE TABLE copies (
+                destination TEXT PRIMARY KEY NOT NULL,
+                source_root TEXT NOT NULL,
+                source_path TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                verified INTEGER NOT NULL CHECK (verified IN (0, 1))
+            );",
+        ).map_err(db_error)?;
+        tx.pragma_update(None, "application_id", APPLICATION_ID).map_err(db_error)?;
+        tx.pragma_update(None, "user_version", 1).map_err(db_error)?;
+    } else if id != APPLICATION_ID || version != 1 {
+        return Err(io::Error::other("Unsupported Takeout manifest"));
+    }
+    tx.commit().map_err(db_error)?;
+    Ok(db)
+}
+
+pub struct Entry<'a> {
+    pub source_root: &'a str,
+    pub source_path: &'a str,
+    pub destination: &'a str,
+    pub sha256: &'a str,
+}
+
+impl Entry<'_> {
+    pub fn reserve(&self, db: &mut Connection, destination_exists: impl FnOnce() -> io::Result<bool>) -> io::Result<()> {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        let existing: Option<(String, String, String)> = tx.query_row(
+            "SELECT source_root, source_path, sha256 FROM copies WHERE destination = ?1",
+            [self.destination],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional().map_err(db_error)?;
+        if let Some((root, path, sha256)) = existing {
+            if root != self.source_root || path != self.source_path || sha256 != self.sha256 {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "A different manifest entry already exists for this destination"));
+            }
+        } else {
+            if destination_exists()? {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Destination already exists and is not registered"));
+            }
+            // Commit intent before publication so a restart can recover the publish/commit gap.
+            tx.execute(
+                "INSERT INTO copies VALUES (?1, ?2, ?3, ?4, 0)",
+                params![self.destination, self.source_root, self.source_path, self.sha256],
+            ).map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)
+    }
+
+    pub fn finish(&self, db: &mut Connection, publish: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        let copied = publish()?;
+        tx.execute("UPDATE copies SET verified = 1 WHERE destination = ?1 AND verified = 0", [self.destination]).map_err(db_error)?;
+        tx.commit().map_err(db_error)?;
+        Ok(copied)
+    }
+}

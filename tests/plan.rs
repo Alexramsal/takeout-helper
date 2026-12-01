@@ -250,3 +250,55 @@ fn run_rejects_a_symlink_in_the_planned_destination() {
     assert_eq!(fs::read(input.join("a.jpg")).unwrap(), b"original");
     assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
 }
+
+#[test]
+fn run_resumes_after_partial_failure_without_recopying_verified_media() {
+    let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let fixture = Fixture(std::env::temp_dir().join(format!("takeout-resume-{}-{id}", std::process::id())));
+    let input = fixture.0.join("Takeout");
+    let output = fixture.0.join("Fotos");
+    let folder = output.join("date-unknown");
+    fs::create_dir_all(&input).unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(input.join("a.jpg"), b"first").unwrap();
+    fs::write(input.join("b.jpg"), b"second").unwrap();
+    fs::write(folder.join("b.jpg"), b"second").unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
+            .args(["run", "--copy", "--input"])
+            .arg(&input)
+            .arg("--output")
+            .arg(&output)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run().status.code(), Some(2));
+    let manifest = output.join("takeout-manifest.sqlite");
+    assert!(fs::read(&manifest).unwrap().starts_with(b"SQLite format 3\0"));
+    {
+        let db = rusqlite::Connection::open(&manifest).unwrap();
+        let verified: i64 = db.query_row("SELECT verified FROM copies WHERE destination = 'date-unknown/a.jpg'", [], |row| row.get(0)).unwrap();
+        assert_eq!(verified, 1);
+        let entries: i64 = db.query_row("SELECT count(*) FROM copies", [], |row| row.get(0)).unwrap();
+        assert_eq!(entries, 1, "unrelated existing output must not be reserved");
+        // Model termination after file publication but before committing verification.
+        db.execute("UPDATE copies SET verified = 0", []).unwrap();
+    }
+    let first = folder.join("a.jpg");
+    assert_eq!(fs::read(&first).unwrap(), b"first");
+    let modified = fs::metadata(&first).unwrap().modified().unwrap();
+    assert_eq!(fs::read(folder.join("b.jpg")).unwrap(), b"second");
+    fs::remove_file(folder.join("b.jpg")).unwrap();
+    let result = run();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["copied"], 1);
+    assert_eq!(report["reused"], 1);
+    let db = rusqlite::Connection::open(&manifest).unwrap();
+    let verified: i64 = db.query_row("SELECT count(*) FROM copies WHERE verified = 1", [], |row| row.get(0)).unwrap();
+    assert_eq!(verified, 2);
+    assert_eq!(fs::metadata(&first).unwrap().modified().unwrap(), modified);
+    assert_eq!(fs::read(folder.join("b.jpg")).unwrap(), b"second");
+    assert_eq!(fs::read(input.join("a.jpg")).unwrap(), b"first");
+    assert_eq!(fs::read(input.join("b.jpg")).unwrap(), b"second");
+}

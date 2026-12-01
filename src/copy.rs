@@ -1,4 +1,4 @@
-use crate::plan;
+use crate::{manifest, plan};
 use serde_json::{json, Value};
 use std::{
     fs::{self, File, OpenOptions},
@@ -15,23 +15,48 @@ pub fn run(input: &Path, output: &Path) -> io::Result<Value> {
     }
     let mut report = plan::scan(&input, &output)?;
     let files = report["files"].as_array().expect("inventory contains files");
-    for (index, item) in files.iter().enumerate() {
-        let source = join_relative(&input, item["path"].as_str().expect("inventory path"))?;
-        let destination = join_relative(
-            &output,
-            item["proposed_destination"].as_str().expect("inventory destination"),
-        )?;
-        let parent = destination.parent().expect("destination has parent");
-        let result = ensure_destination_directory(&output, parent).and_then(|()| {
-            copy_verified(&source, &destination, item["sha256"].as_str().expect("inventory hash"))
-        });
-        if let Err(error) = result {
-            return Err(io::Error::new(error.kind(), format!(
-                "{}: {error} ({index} earlier copies published)", destination.display()
-            )));
+    let source_root = input.to_str().ok_or_else(|| io::Error::other("Input path is not valid Unicode"))?;
+    let mut db = None;
+    let mut copied = 0;
+    let mut reused = 0;
+    for item in files {
+        let entry = manifest::Entry {
+            source_root,
+            source_path: item["path"].as_str().expect("inventory path"),
+            destination: item["proposed_destination"].as_str().expect("inventory destination"),
+            sha256: item["sha256"].as_str().expect("inventory hash"),
+        };
+        let source = join_relative(&input, entry.source_path)?;
+        let destination = join_relative(&output, entry.destination)?;
+        let result = (|| {
+            let parent = destination.parent().expect("destination has parent");
+            ensure_destination_directory(&output, parent)?;
+            if db.is_none() {
+                db = Some(manifest::open(&output)?);
+            }
+            let db = db.as_mut().expect("manifest opened");
+            entry.reserve(db, || Ok(destination_metadata(&destination)?.is_some()))?;
+            entry.finish(db, || match destination_metadata(&destination)? {
+                None => {
+                    copy_verified(&source, &destination, entry.sha256)?;
+                    Ok(true)
+                }
+                Some(metadata) if metadata.file_type().is_file()
+                    && plan::hash_file(&destination)?.0 == entry.sha256 => Ok(false),
+                Some(_) => Err(io::Error::new(io::ErrorKind::AlreadyExists,
+                    "Destination already exists but does not match the manifest SHA-256")),
+            })
+        })();
+        match result {
+            Ok(true) => copied += 1,
+            Ok(false) => reused += 1,
+            Err(error) => return Err(io::Error::new(error.kind(), format!(
+                "{}: {error} ({copied} earlier copies published, {reused} reused)", destination.display()
+            ))),
         }
     }
-    report["copied"] = json!(files.len());
+    report["copied"] = json!(copied);
+    report["reused"] = json!(reused);
     Ok(report)
 }
 
@@ -89,6 +114,14 @@ struct StagedCopy(PathBuf);
 impl Drop for StagedCopy {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn destination_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 

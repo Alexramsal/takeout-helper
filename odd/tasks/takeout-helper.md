@@ -22,6 +22,7 @@ S11. "Ambas: biblioteca cronológica + referencias/enlaces; copias solo si no ha
 - T2b.layout | S2,S9 | inline | complete | Read-only UTC paths; RED and GREEN in L11
 - T2b.albums | S2,S9,S10 | inline | complete | Album and collision preview; RED and GREEN in L13
 - T2b.copy | S3,S4,S5,S9 | inline | complete | Verified chronological copies without replacement; risk item 4; evidence in L15–L16.
+- T2b.resume | S4,S5,S6 | inline | complete | SQLite-backed chronological resumption; risk items 4 and 5; evidence in L18–L19
 - T2b.2 | S5-S10 | inline | pending | Other date sources, manifest, copy, verification, output layouts
 - T3 | S11 | inline | pending | Album references after core proof
 - T4 | GUI | inline | pending | Tauri UI after core proof
@@ -43,3 +44,6 @@ L13. RED: CLI fixture received no album preview. GREEN: album folder inferred, a
 L14. “Implementar una primera copia cronológica con `run --copy`, sin sobrescribir destinos existentes, y probar que verifica el SHA-256 de la copia y conserva intacto el origen.” SQLite and resume are out of this slice.
 L15. T2b.copy RED: command refused as not implemented. GREEN: verified chronological copy, no replacement, source bytes preserved, forced SHA-256 mismatch prevents publication and removes staging file. Locked offline suite: eight tests passed. Baseline plan/verify output and exit unchanged. Independent atomic-publication verification pending. No new dependencies; rustfmt unavailable.
 L16. Independent probe confirmed competing processes publish exactly one copy, keep source bytes unchanged, and leave no staging files on rejection. Restored baseline help text after the compatibility finding; stdout, stderr and exit code match ec3f6b9 for `--help`, `run --help` and `run` without `--copy`. Added concurrent-publication and Unix nested-destination-symlink CLI regressions. Locked offline suite: 10 passed. No real backup touched.
+L17. “Registrar cada copia verificada en un manifiesto SQLite y probar con archivos sintéticos que una ejecución interrumpida puede reanudarse sin sobrescribir ni repetir copias válidas.” Reinvoke the same command; preserve no-replace semantics and reject changed or unrelated destination files.
+L18. Locked offline suite: 11 passed on Cargo 1.75, including conflict interruption, SQLite verification state, simulated publish/commit gap and reuse without recopy. Compared plan, verify and help stdout/stderr/exit to a1c811d. Independent verification pending; rustfmt unavailable. Bundled SQLite; ahash lock pinned to 0.8.11 to avoid a transitive crate incompatible with Cargo 1.75.
+L19. Independent scratch verification reported no blockers for T2b.resume; parent reran the locked offline suite (11 passed). Covered a conflict and simulated publish/commit interruption, not a physical power loss or disk-full run. Next unit: read-only verify against the SQLite manifest.
