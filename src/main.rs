@@ -1,6 +1,7 @@
 mod copy;
 mod manifest;
 mod plan;
+mod verify;
 
 use std::{env, io, path::PathBuf, process::ExitCode};
 
@@ -48,9 +49,17 @@ fn main() -> ExitCode {
             }
         }
         Ok(Command::Verify { output }) => {
-            eprintln!("Verification is not implemented yet. No files were changed.");
-            eprintln!("Output: {}", output.display());
-            ExitCode::from(2)
+            match verify::run(&output).and_then(|(report, clean)| {
+                plan::write_report(io::stdout().lock(), &report)?;
+                Ok(clean)
+            }) {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::from(1),
+                Err(error) => {
+                    eprintln!("Cannot verify library: {error}");
+                    ExitCode::from(2)
+                }
+            }
         }
         Ok(Command::Help) => {
             println!("{USAGE}");

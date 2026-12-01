@@ -77,7 +77,7 @@ fn resolve_output(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-fn join_relative(root: &Path, relative: &str) -> io::Result<PathBuf> {
+pub(crate) fn join_relative(root: &Path, relative: &str) -> io::Result<PathBuf> {
     let mut path = root.to_owned();
     for name in relative.split('/') {
         let mut parts = Path::new(name).components();

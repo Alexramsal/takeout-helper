@@ -302,3 +302,67 @@ fn run_resumes_after_partial_failure_without_recopying_verified_media() {
     assert_eq!(fs::read(input.join("a.jpg")).unwrap(), b"first");
     assert_eq!(fs::read(input.join("b.jpg")).unwrap(), b"second");
 }
+
+#[test]
+fn verify_reports_missing_and_changed_copies_without_writing() {
+    let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let fixture = Fixture(std::env::temp_dir().join(format!("takeout-verify-{}-{id}", std::process::id())));
+    let input = fixture.0.join("Takeout");
+    let output = fixture.0.join("Fotos");
+    let folder = output.join("date-unknown");
+    fs::create_dir_all(&input).unwrap();
+    for name in ["ok.jpg", "changed.jpg", "missing.jpg"] {
+        fs::write(input.join(name), name).unwrap();
+    }
+    let binary = env!("CARGO_BIN_EXE_takeout-helper");
+    let copy = Command::new(binary)
+        .args(["run", "--copy", "--input"])
+        .arg(&input)
+        .arg("--output")
+        .arg(&output)
+        .output().unwrap();
+    assert!(copy.status.success());
+    let verify = || Command::new(binary).args(["verify", "--output"]).arg(&output).output().unwrap();
+    let clean = verify();
+    assert!(clean.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&clean.stdout).unwrap();
+    assert_eq!(report["ok"], 3);
+    fs::write(folder.join("changed.jpg"), b"altered").unwrap();
+    fs::remove_file(folder.join("missing.jpg")).unwrap();
+    let manifest = output.join("takeout-manifest.sqlite");
+    let before = fs::read(&manifest).unwrap();
+    let modified = fs::metadata(&manifest).unwrap().modified().unwrap();
+    let result = verify();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["missing"], 1);
+    assert_eq!(report["changed"], 1);
+    assert_eq!(report["ok"], 1);
+    assert_eq!(report["files"][0]["destination"], "date-unknown/changed.jpg");
+    assert_eq!(report["files"][0]["status"], "changed");
+    assert_eq!(report["files"][1]["destination"], "date-unknown/missing.jpg");
+    assert_eq!(report["files"][1]["status"], "missing");
+    assert_eq!(fs::read(&manifest).unwrap(), before);
+    assert_eq!(fs::metadata(&manifest).unwrap().modified().unwrap(), modified);
+    assert_eq!(fs::read(folder.join("changed.jpg")).unwrap(), b"altered");
+    assert_eq!(fs::read(folder.join("ok.jpg")).unwrap(), b"ok.jpg");
+    assert!(!folder.join("missing.jpg").exists());
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    assert_eq!(fs::read(input.join("changed.jpg")).unwrap(), b"changed.jpg");
+    assert_eq!(fs::read(input.join("missing.jpg")).unwrap(), b"missing.jpg");
+
+    {
+        let db = rusqlite::Connection::open(&manifest).unwrap();
+        db.execute("UPDATE copies SET destination = '../Takeout/ok.jpg' WHERE destination = 'date-unknown/ok.jpg'", []).unwrap();
+    }
+    let before = fs::read(&manifest).unwrap();
+    let result = verify();
+    assert_eq!(result.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["unreadable"], 1);
+    assert_eq!(report["files"][0]["destination"], "../Takeout/ok.jpg");
+    assert!(report["files"][0]["actual_sha256"].is_null());
+    assert_eq!(fs::read(&manifest).unwrap(), before);
+}

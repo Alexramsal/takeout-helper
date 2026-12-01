@@ -1,5 +1,5 @@
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use std::{fs, io, path::Path, time::Duration};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use std::{fs, io::{self, Read}, path::Path, time::Duration};
 
 const APPLICATION_ID: i32 = 0x544B4F54; // TKOT
 pub const FILENAME: &str = "takeout-manifest.sqlite";
@@ -44,6 +44,27 @@ pub fn open(output: &Path) -> io::Result<Connection> {
         return Err(io::Error::other("Unsupported Takeout manifest"));
     }
     tx.commit().map_err(db_error)?;
+    Ok(db)
+}
+
+pub fn open_read_only(output: &Path) -> io::Result<Connection> {
+    let path = output.join(FILENAME);
+    if !fs::symlink_metadata(&path)?.file_type().is_file() {
+        return Err(io::Error::other("Manifest path is not a regular file"));
+    }
+    let mut header = [0; 20];
+    fs::File::open(&path)?.read_exact(&mut header)?;
+    // WAL readers can create or change shared-memory files even with a read-only connection.
+    if header[18..20] != [1, 1] {
+        return Err(io::Error::other("Verification requires a rollback-journal manifest"));
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+        .map_err(db_error)?;
+    let id: i32 = db.pragma_query_value(None, "application_id", |row| row.get(0)).map_err(db_error)?;
+    let version: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(db_error)?;
+    if id != APPLICATION_ID || version != 1 {
+        return Err(io::Error::other("Unsupported Takeout manifest"));
+    }
     Ok(db)
 }
 

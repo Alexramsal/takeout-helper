@@ -18,7 +18,7 @@ cargo run -- plan --input Takeout --output Fotos > takeout-report.json
 cargo test --locked
 ```
 
-The CLI prints the report to stdout and does not create or alter files in either folder. The shell redirection in the second example saves it in your current directory; run it outside the input folder. `verify` still refuses without touching files.
+The CLI prints the report to stdout and does not create or alter files in either folder. The shell redirection in the second example saves it in your current directory; run it outside the input folder.
 
 ## Copy and verify
 
@@ -28,4 +28,12 @@ cargo run -- run --copy --input Takeout --output Fotos
 
 This scans again and copies media to the chronological paths. Input and output directories must not overlap. Each copy is written into the destination filesystem, checked against the plan's SHA-256, then published without replacing an existing entry. This release requires a filesystem that supports hard links for that publish step; it never hard-links to the original. Use a destination you control and do not modify it while copying.
 
-The command stops on the first error; previously published copies remain. Successful runs write a JSON report to stdout. Sidecars remain in the source; embedded metadata is not edited. Run the same command with the same input and output to resume. `takeout-manifest.sqlite` records the source path, destination, expected SHA-256 and verification state for each copy. Matching registered files are rehashed and reused; unexpected or changed destination files are rejected. The JSON summary distinguishes `copied` and `reused`. An abrupt termination can leave a hidden `.takeout-*.partial` file; it is not reused. The separate `verify` command is not yet available.
+The command stops on the first error; previously published copies remain. Successful runs write a JSON report to stdout. Sidecars remain in the source; embedded metadata is not edited. Run the same command with the same input and output to resume. `takeout-manifest.sqlite` records the source path, destination, expected SHA-256 and verification state for each copy. Matching registered files are rehashed and reused; unexpected or changed destination files are rejected. The JSON summary distinguishes `copied` and `reused`. An abrupt termination can leave a hidden `.takeout-*.partial` file; it is not reused.
+
+## Verify an existing library
+
+```bash
+cargo run -- verify --output Fotos
+```
+
+Stop any active copy before verifying. The command opens the existing manifest in read-only mode and hashes each registered destination. JSON on stdout lists `ok`, `missing`, `changed`, `pending`, and `unreadable` results, with expected and actual SHA-256 where available. Exit code `0` means all entries are verified and match; `1` means the report contains issues; `2` means verification could not produce a report. It does not repair files, update the manifest, or inspect unregistered files. WAL-mode manifests are refused to avoid shared-memory writes.

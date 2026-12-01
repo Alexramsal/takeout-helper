@@ -23,6 +23,7 @@ S11. "Ambas: biblioteca cronológica + referencias/enlaces; copias solo si no ha
 - T2b.albums | S2,S9,S10 | inline | complete | Album and collision preview; RED and GREEN in L13
 - T2b.copy | S3,S4,S5,S9 | inline | complete | Verified chronological copies without replacement; risk item 4; evidence in L15–L16.
 - T2b.resume | S4,S5,S6 | inline | complete | SQLite-backed chronological resumption; risk items 4 and 5; evidence in L18–L19
+- T2b.verify | S2,S5 | inline | complete | Read-only integrity check; risk item 2; evidence in L21–L22
 - T2b.2 | S5-S10 | inline | pending | Other date sources, manifest, copy, verification, output layouts
 - T3 | S11 | inline | pending | Album references after core proof
 - T4 | GUI | inline | pending | Tauri UI after core proof
@@ -47,3 +48,6 @@ L16. Independent probe confirmed competing processes publish exactly one copy, k
 L17. “Registrar cada copia verificada en un manifiesto SQLite y probar con archivos sintéticos que una ejecución interrumpida puede reanudarse sin sobrescribir ni repetir copias válidas.” Reinvoke the same command; preserve no-replace semantics and reject changed or unrelated destination files.
 L18. Locked offline suite: 11 passed on Cargo 1.75, including conflict interruption, SQLite verification state, simulated publish/commit gap and reuse without recopy. Compared plan, verify and help stdout/stderr/exit to a1c811d. Independent verification pending; rustfmt unavailable. Bundled SQLite; ahash lock pinned to 0.8.11 to avoid a transitive crate incompatible with Cargo 1.75.
 L19. Independent scratch verification reported no blockers for T2b.resume; parent reran the locked offline suite (11 passed). Covered a conflict and simulated publish/commit interruption, not a physical power loss or disk-full run. Next unit: read-only verify against the SQLite manifest.
+L20. “Implementar `verify --output Fotos` en modo de solo lectura: comparar el SHA-256 de cada copia con el manifiesto SQLite y probar que informa archivos faltantes o alterados sin modificar la biblioteca ni el manifiesto.”
+L21. RED: verify returned the old unavailable response. GREEN: 12 locked offline tests passed; the new CLI fixture checks clean, missing, changed and escaping manifest paths, with no change to file bytes or manifest bytes/mtime. No dependency changes. RDD off; independent containment check pending.
+L22. Independent verification found no blockers for T2b.verify, including manifest path confinement and the read-only SQLite connection. Parent reran the locked offline suite: 12 passed. Next unit: persist a copy-run JSON report without replacing unrelated files.
