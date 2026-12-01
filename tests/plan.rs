@@ -18,10 +18,10 @@ fn plan_reports_media_sidecars_and_duplicates_without_writes() {
     fs::create_dir_all(&album).unwrap();
     let files: [(&str, &[u8]); 6] = [
         ("a.jpg", b"abc"),
-        ("a.jpg.json", b"{}"),
+        ("a.jpg.json", br#"{"photoTakenTime":{"timestamp":"1577881800"}}"#),
         ("b.jpg", b"abc"),
         ("c.MP4", b"video"),
-        ("c.MP4.supplemental-metadata.json", b"{}"),
+        ("c.MP4.supplemental-metadata.json", b"not json"),
         ("other.json", b"{}"),
     ];
     for (name, bytes) in files {
@@ -48,6 +48,12 @@ fn plan_reports_media_sidecars_and_duplicates_without_writes() {
     assert_eq!(json["files"][1]["duplicate_of"], "Album/a.jpg");
     assert!(json["files"][1]["sidecar"].is_null());
     assert_eq!(json["files"][2]["sidecar"], "Album/c.MP4.supplemental-metadata.json");
+    assert_eq!(json["files"][0]["capture_timestamp"], 1577881800);
+    assert_eq!(json["files"][0]["capture_status"], "takeout");
+    assert!(json["files"][1]["capture_timestamp"].is_null());
+    assert_eq!(json["files"][1]["capture_status"], "missing_sidecar");
+    assert!(json["files"][2]["capture_timestamp"].is_null());
+    assert_eq!(json["files"][2]["capture_status"], "invalid_sidecar");
     assert!(!output.exists());
     assert_eq!(fs::read_dir(&input).unwrap().count(), 1);
     assert_eq!(fs::read_dir(&album).unwrap().count(), files.len());

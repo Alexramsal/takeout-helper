@@ -38,7 +38,9 @@ pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
     let mut unpaired_media = 0;
     for path in media {
         let relative = report_path(input, &path)?;
-        let sidecar = find_sidecar(&path, &sidecars)
+        let matched_sidecar = find_sidecar(&path, &sidecars);
+        let (capture_timestamp, capture_status) = capture_time(matched_sidecar.map(PathBuf::as_path));
+        let sidecar = matched_sidecar
             .map(|path| report_path(input, path))
             .transpose()?;
         let (sha256, size) = hash_file(&path)
@@ -55,6 +57,8 @@ pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
         files.push(json!({
             "path": relative,
             "sidecar": sidecar,
+            "capture_timestamp": capture_timestamp,
+            "capture_status": capture_status,
             "sha256": sha256,
             "bytes": size,
             "duplicate_of": duplicate_of,
@@ -87,6 +91,40 @@ fn find_sidecar<'a>(path: &Path, sidecars: &'a HashSet<PathBuf>) -> Option<&'a P
             candidate.push(suffix);
             sidecars.get(Path::new(&candidate))
         })
+}
+
+fn capture_time(sidecar: Option<&Path>) -> (Option<i64>, &'static str) {
+    let Some(path) = sidecar else {
+        return (None, "missing_sidecar");
+    };
+    // Takeout sidecars are small; do not load arbitrarily large files during a scan.
+    const MAX_BYTES: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    if File::open(path)
+        .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+        .is_err()
+    {
+        return (None, "unreadable_sidecar");
+    }
+    if bytes.len() as u64 > MAX_BYTES {
+        return (None, "oversized_sidecar");
+    }
+    let Ok(data) = serde_json::from_slice::<Value>(&bytes) else {
+        return (None, "invalid_sidecar");
+    };
+    let Some(timestamp) = data.pointer("/photoTakenTime/timestamp") else {
+        return (None, "missing_timestamp");
+    };
+    let seconds = timestamp
+        .as_i64()
+        .or_else(|| timestamp.as_str()?.parse().ok());
+    // Bound to calendar years 0001–9999, rejecting common millisecond timestamps.
+    match seconds {
+        Some(value) if (-62_135_596_800..=253_402_300_799).contains(&value) => {
+            (Some(value), "takeout")
+        }
+        _ => (None, "invalid_timestamp"),
+    }
 }
 
 fn report_path(input: &Path, path: &Path) -> io::Result<String> {

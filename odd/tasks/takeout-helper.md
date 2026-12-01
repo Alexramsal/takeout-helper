@@ -17,8 +17,9 @@ S11. "Ambas: biblioteca cronológica + referencias/enlaces; copias solo si no ha
 
 ## Tasks
 - T1 | S1-S4 | inline | complete | Parser rejects `run` without `--copy` and validates required paths
-- T2a | S2,S5,S7,S8 | inline | complete | Read-only media inventory, sidecar filenames, SHA-256, JSON stdout
-- T2b | S5-S10 | inline | pending | Metadata extraction, manifest, copy, verification, output layouts
+- T2a | S2,S5,S7,S8 | inline | complete | `1385d71`: read-only media inventory, sidecar filenames, SHA-256, JSON stdout
+- T2b.1 | S7 | inline | complete | Read capture timestamps from associated Takeout JSON; report missing or invalid values
+- T2b.2 | S5-S10 | inline | pending | Other date sources, manifest, copy, verification, output layouts
 - T3 | S11 | inline | pending | Album references after core proof
 - T4 | GUI | inline | pending | Tauri UI after core proof
 
@@ -30,3 +31,5 @@ L4. Current request: “Implementar plan real: escanear medios y sidecars JSON, 
 L5. T2a (inline): scan an extracted Takeout folder, associate sibling JSON names, report SHA-256 and duplicates to stdout; the CLI itself creates no report file. T2b: metadata values, safe copy, SQLite, verification and layout remain pending. Pre-existing T2 draft fails to compile with E0382. Prior T1 RED was not observed.
 L6. T2a: fixture failed against the text-only CLI, then passed against JSON stdout. `cargo test --locked --offline`: four passing tests (three unit, one CLI). `cargo fmt -- --check`: unavailable. Review mode off. Independent verification pending for the dependency changes. Engram mirror pending if project is not registered in the memory store.
 L7. Independent disposable-copy verification passed: SHA-256 values, both sidecar naming patterns, duplicate attribution, unchanged inputs and run refusal with exit 2. CLI refusal probe added; locked offline suite: five tests passed.
+L8. T2a committed as `1385d71`; no push. Next bounded unit: parse Google Takeout `photoTakenTime.timestamp` in associated sidecars and surface invalid/missing dates without guessing.
+L9. T2b.1: fixture failed before capture fields existed, then passed with exact Unix seconds and distinct missing/invalid sidecar states; full locked offline suite: five tests passed. No dependency or parser changes. `cargo fmt` unavailable. Next: resolve dates and produce destination paths without writing files.

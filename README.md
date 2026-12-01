@@ -6,7 +6,7 @@ Safety: Plan-only by default. Copy is explicit. Never overwrite or move source f
 
 ## Read-only plan
 
-Point `plan` at an extracted Takeout folder. It inventories supported photo and video filenames, matches adjacent `<file>.json` or `<file>.supplemental-metadata.json` sidecars, and groups byte-identical media by SHA-256. `media_bytes` is the total before deduplication. JSON sidecar contents are not yet interpreted.
+Point `plan` at an extracted Takeout folder. It inventories supported photo and video filenames, matches adjacent `<file>.json` or `<file>.supplemental-metadata.json` sidecars, and groups byte-identical media by SHA-256. `media_bytes` is the total before deduplication. For a matching sidecar, the report reads `photoTakenTime.timestamp` as Unix seconds. Missing, unreadable, oversized and invalid data produce a `null` timestamp and an explanatory `capture_status`. Other date sources are not yet used.
 
 ```bash
 cargo run -- plan --input Takeout --output Fotos
