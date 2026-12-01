@@ -203,6 +203,7 @@ fn competing_copies_publish_only_one_file() {
         let input = fixture.0.join(name);
         fs::create_dir_all(&input).unwrap();
         fs::write(input.join("a.jpg"), bytes).unwrap();
+        set_modified(&input.join("a.jpg"), SystemTime::UNIX_EPOCH);
         Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
             .args(["run", "--copy", "--input"])
             .arg(input)
@@ -242,6 +243,7 @@ fn run_rejects_a_symlink_in_the_planned_destination() {
     fs::create_dir_all(&input).unwrap();
     fs::create_dir(&output).unwrap();
     fs::write(input.join("a.jpg"), b"original").unwrap();
+    set_modified(&input.join("a.jpg"), SystemTime::UNIX_EPOCH);
     std::os::unix::fs::symlink(&input, output.join("date-unknown")).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
         .args(["run", "--copy", "--input"])
@@ -268,7 +270,9 @@ fn run_resumes_after_partial_failure_without_recopying_verified_media() {
     fs::create_dir_all(&input).unwrap();
     fs::create_dir_all(&folder).unwrap();
     fs::write(input.join("a.jpg"), b"first").unwrap();
+    set_modified(&input.join("a.jpg"), SystemTime::UNIX_EPOCH);
     fs::write(input.join("b.jpg"), b"second").unwrap();
+    set_modified(&input.join("b.jpg"), SystemTime::UNIX_EPOCH);
     fs::write(folder.join("b.jpg"), b"second").unwrap();
     let run = || {
         Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
@@ -320,6 +324,7 @@ fn verify_reports_missing_and_changed_copies_without_writing() {
     fs::create_dir_all(&input).unwrap();
     for name in ["ok.jpg", "changed.jpg", "missing.jpg"] {
         fs::write(input.join(name), name).unwrap();
+        set_modified(&input.join(name), SystemTime::UNIX_EPOCH);
     }
     let binary = env!("CARGO_BIN_EXE_takeout-helper");
     let copy = Command::new(binary)
@@ -640,4 +645,59 @@ fn plan_resolves_capture_sources_in_order_without_writes() {
     assert_eq!(fs::read(sidecar(files[1].0)).unwrap(), b"malformed");
     assert_eq!(fs::read_dir(&input).unwrap().count(), files.len() + 2);
     assert!(!output.exists());
+}
+
+#[test]
+fn run_dates_new_copies_but_keeps_existing_manifest_paths() {
+    let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let fixture = Fixture(std::env::temp_dir().join(format!("takeout-pinned-{}-{id}", std::process::id())));
+    let input = fixture.0.join("Takeout");
+    fs::create_dir_all(input.join("Trip")).unwrap();
+    let old = input.join("Trip/old.jpg");
+    let new = input.join("Trip/IMG_20200620_123456.jpg");
+    let old_path = "date-unknown/old.jpg";
+    let new_path = "2020/06/2020-06-20_12-34-56_IMG_20200620_123456.jpg";
+    for layout in ["chronological", "both"] {
+        let output = fixture.0.join(layout);
+        let run = || Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
+            .args(["run", "--copy", "--layout", layout, "--input"])
+            .arg(&input).arg("--output").arg(&output).output().unwrap();
+        fs::write(&old, b"old copy").unwrap();
+        set_modified(&old, SystemTime::UNIX_EPOCH);
+        assert!(run().status.success());
+        let old_mtime = fs::metadata(output.join(old_path)).unwrap().modified().unwrap();
+        set_modified(&old, SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800));
+        fs::write(&new, b"new copy").unwrap();
+        let result = run();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["copied"], 1, "{layout}");
+        assert_eq!(report["reused"], 1, "{layout}");
+        let destination_key = if layout == "both" { "chronological_copy" } else { "proposed_destination" };
+        let files = report["files"].as_array().unwrap();
+        for (source, destination) in [("Trip/old.jpg", old_path), ("Trip/IMG_20200620_123456.jpg", new_path)] {
+            let item = files.iter().find(|item| item["path"] == source).unwrap();
+            assert_eq!(item[destination_key], destination);
+        }
+        assert_eq!(fs::read(output.join(new_path)).unwrap(), b"new copy");
+        assert_eq!(fs::read(output.join(old_path)).unwrap(), b"old copy");
+        assert_eq!(fs::metadata(output.join(old_path)).unwrap().modified().unwrap(), old_mtime);
+        assert!(!output.join("2000").exists());
+        let db = rusqlite::Connection::open(output.join("takeout-manifest.sqlite")).unwrap();
+        let count: i64 = db.query_row("SELECT count(*) FROM copies WHERE verified = 1", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, if layout == "both" { 4 } else { 2 });
+        if layout == "both" {
+            let target: String = db.query_row("SELECT chronological_destination FROM album_memberships WHERE album_destination = 'Albums/Trip/old.jpg'", [], |row| row.get(0)).unwrap();
+            assert_eq!(target, old_path);
+        }
+        fs::write(output.join(old_path), b"altered").unwrap();
+        let rejected = run();
+        assert_eq!(rejected.status.code(), Some(2));
+        assert!(rejected.stdout.is_empty());
+        assert_eq!(fs::read(output.join(old_path)).unwrap(), b"altered");
+        assert!(!output.join("2000").exists());
+        assert_eq!(fs::read(&old).unwrap(), b"old copy");
+        assert_eq!(fs::read(&new).unwrap(), b"new copy");
+        fs::remove_file(&new).unwrap();
+    }
 }

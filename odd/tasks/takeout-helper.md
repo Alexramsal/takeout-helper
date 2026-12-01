@@ -30,6 +30,7 @@ S12. "Fecha: JSON, EXIF/XMP, nombre, sistema. Incertidumbre: `date-unknown/`."
 - T2b.2 | S5-S10 | inline | pending | Other date sources, manifest, copy, verification, output layouts
 - T3 | S3–S6,S8–S11 | inline | complete | Combined export and album memberships; risk items 3, 4; evidence in L30–L31.
 - T3.date | S2,S7,S12 | inline | complete | Read-only capture-date fallback preview; risk item 3; evidence in L33–L34.
+- T3.export-date | S4–S6,S9,S11,S12 | inline | complete | Date fallbacks for new exports; prior destinations pinned; risk items 3, 4; evidence in L36–L37.
 - T4 | GUI | inline | pending | Tauri UI after core proof
 
 ## Log
@@ -67,3 +68,6 @@ L31. Independent isolated verification returned no blockers and confirmed baseli
 L32. “Implementar la prioridad JSON → EXIF/XMP → nombre → sistema en plan y probar con fixtures la precedencia, date-unknown y que no se escriban archivos.” Apply only to plan; existing run/resume path policy stays unchanged until library paths can be pinned safely. No new dependencies.
 L33. RED: malformed JSON fixture received invalid_sidecar rather than exif. GREEN: 17 locked offline tests passed. Fixture proved source precedence, UTC offset conversion, invalid-date fallback, date-unknown, unchanged inputs and absent output. Six prior help/run/verify invocations matched baseline 63c1212 stdout/stderr/exit. No dependencies; rustfmt unavailable; independent verification pending.
 L34. Independent verification reported no blockers for S2, S7 and S12. Parent matched all six candidate files to the isolated snapshot and reran the date precedence fixture (1 passed). RDD off. Export destinations unchanged.
+L35. “Hacer que `run --copy` use la misma prioridad de fechas que `plan` para nuevas copias, conservando las rutas ya registradas en SQLite. Probar que una biblioteca existente se reanuda sin duplicar ni sobrescribir archivos.”
+L36. RED: new filename-dated export was missing at the expected chronological path. GREEN: 18 locked offline tests passed. Parent separately created chronological and combined libraries with baseline caad731 and resumed with the candidate; reused registered paths, copied one new dated entry, kept old inode, hash and mtime, and verified the library. Existing plan/verify stdout, stderr and exit unchanged. Independent check pending; rustfmt unavailable.
+L37. Independent verification found no blockers for T3.export-date. Parent confirmed all seven files matched the isolated candidate and reran the new CLI fixture (1 passed). RDD off. Actual cancellation, power loss, disk full and other operating systems were not exercised.

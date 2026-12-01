@@ -1,7 +1,7 @@
 use crate::{manifest, plan};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io,
     path::{Component, Path, PathBuf},
@@ -23,18 +23,39 @@ pub fn run(input: &Path, output: &Path, layout: Layout) -> io::Result<Value> {
     }
     let mut report = plan::scan(&input, &output)?;
     let source_root = input.to_str().ok_or_else(|| io::Error::other("Input path is not valid Unicode"))?;
+    let mut db = None;
+    let registered = if layout != Layout::Albums && destination_metadata(&output.join(manifest::FILENAME))?.is_some() {
+        let existing = manifest::open(&output)?;
+        let paths = manifest::chronological(&existing, source_root)?;
+        db = Some(existing);
+        paths
+    } else {
+        Vec::new()
+    };
     if layout == Layout::Both {
-        run_combined(&input, &output, source_root, &mut report)?;
+        run_combined(&input, &output, source_root, &mut report, db, &registered)?;
         return save_report(&output, report);
     }
-    let files = report["files"].as_array().expect("inventory contains files");
-    let mut db = None;
+    let files = report["files"].as_array_mut().expect("inventory contains files");
+    let mut pinned = HashMap::new();
+    for row in &registered {
+        if pinned.insert(row.source.as_str(), row.destination.as_str()).is_some() {
+            return Err(io::Error::other("Multiple chronological paths registered for the same source"));
+        }
+    }
+    let mut occupied = occupied_paths(&registered);
     let mut copied = 0;
     let mut reused = 0;
     let mut skipped_without_album = 0;
     for item in files {
+        let chronological;
         let destination = match layout {
-            Layout::Chronological => item["proposed_destination"].as_str().expect("inventory destination"),
+            Layout::Chronological => {
+                let source = item["path"].as_str().expect("inventory path");
+                chronological = pinned.get(source).map(|path| (*path).to_owned())
+                    .unwrap_or_else(|| fresh_destination(item, &mut occupied));
+                &chronological
+            }
             Layout::Both => unreachable!("combined layout handled separately"),
             Layout::Albums => match item["proposed_album_destination"].as_str() {
                 Some(destination) => destination,
@@ -56,8 +77,16 @@ pub fn run(input: &Path, output: &Path, layout: Layout) -> io::Result<Value> {
             copy_verified(&source, &destination, entry.sha256)
         });
         match result {
-            Ok(true) => copied += 1,
-            Ok(false) => reused += 1,
+            Ok(created) => {
+                if created {
+                    copied += 1;
+                } else {
+                    reused += 1;
+                }
+                if layout == Layout::Chronological {
+                    item["proposed_destination"] = json!(entry.destination);
+                }
+            }
             Err(error) => return Err(io::Error::new(error.kind(), format!(
                 "{}: {error} ({copied} earlier copies published, {reused} reused)", destination.display()
             ))),
@@ -76,29 +105,47 @@ pub fn run(input: &Path, output: &Path, layout: Layout) -> io::Result<Value> {
     save_report(&output, report)
 }
 
-fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Value) -> io::Result<()> {
+fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Value, mut db: Option<rusqlite::Connection>, registered: &[manifest::RegisteredCopy]) -> io::Result<()> {
     let files = report["files"].as_array_mut().expect("inventory contains files");
     let mut representatives = HashMap::new();
     for (index, item) in files.iter().enumerate() {
         let hash = item["sha256"].as_str().expect("inventory hash");
         let chosen = representatives.entry(hash.to_owned()).or_insert(index);
-        if files[*chosen]["capture_timestamp"].is_null() && !item["capture_timestamp"].is_null() {
+        if date_rank(item) > date_rank(&files[*chosen]) {
             *chosen = index;
         }
     }
-    let mut db = None;
-    let mut published = vec![false; files.len()];
+    let mut pinned = HashMap::new();
+    for row in registered {
+        let current = pinned.entry(row.sha256.as_str()).or_insert(row);
+        if row.album_target && current.album_target && row.destination != current.destination {
+            return Err(io::Error::other("Conflicting chronological targets in the album manifest"));
+        }
+        if row.album_target {
+            *current = row;
+        }
+    }
+    let mut occupied = occupied_paths(registered);
+    let mut published = HashMap::new();
     let (mut copied, mut reused, mut linked, mut reused_album_entries) = (0, 0, 0, 0);
     for index in 0..files.len() {
         let item = &files[index];
         let hash = item["sha256"].as_str().expect("inventory hash");
         let chosen = representatives[hash];
-        let chronological = files[chosen]["proposed_destination"].as_str().expect("inventory destination").to_owned();
-        let copy = join_relative(output, &chronological)?;
-        let canonical = combined_entry(source_root, &files[chosen], &chronological, hash);
-        // Publish the representative before any link, even when it sorts after an album member.
-        if !published[chosen] {
+        let chronological = if let Some(path) = published.get(&chosen) {
+            String::clone(path)
+        } else {
+            let representative = &files[chosen];
+            let registered = pinned.get(hash);
+            let path = registered.map(|row| row.destination.clone())
+                .unwrap_or_else(|| fresh_destination(representative, &mut occupied));
+            let copy = join_relative(output, &path)?;
+            let mut canonical = combined_entry(source_root, representative, &path, hash);
             let source = join_relative(input, canonical.source_path)?;
+            if let Some(row) = registered {
+                canonical.source_path = &row.source;
+            }
+            // Publish the representative before any link, even when it sorts after an album member.
             if publish_entry(output, &mut db, &canonical, &copy, None, || {
                 copy_verified(&source, &copy, hash)
             })? {
@@ -106,8 +153,10 @@ fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Val
             } else {
                 reused += 1;
             }
-            published[chosen] = true;
-        }
+            published.insert(chosen, path.clone());
+            path
+        };
+        let copy = join_relative(output, &chronological)?;
         if let Some(album) = item["proposed_album_destination"].as_str() {
             let destination = join_relative(output, album)?;
             if publish_entry(output, &mut db, &combined_entry(source_root, item, album, hash), &destination, Some(&chronological), || {
@@ -130,6 +179,30 @@ fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Val
     report["linked"] = json!(linked);
     report["reused_album_entries"] = json!(reused_album_entries);
     Ok(())
+}
+
+fn date_rank(item: &Value) -> u8 {
+    match item["capture_status"].as_str() {
+        Some("takeout") => 5,
+        Some("exif") => 4,
+        Some("xmp") => 3,
+        Some("filename") => 2,
+        Some("filesystem") => 1,
+        _ => 0,
+    }
+}
+
+fn occupied_paths(registered: &[manifest::RegisteredCopy]) -> HashSet<String> {
+    registered.iter().map(|row| row.destination.to_lowercase()).collect()
+}
+
+fn fresh_destination(item: &Value, occupied: &mut HashSet<String>) -> String {
+    let filename = item["path"].as_str().expect("inventory path").rsplit('/').next().unwrap();
+    plan::unique_destination(
+        plan::chronological_destination(filename, item["capture_timestamp"].as_i64()),
+        item["sha256"].as_str().expect("inventory hash"),
+        occupied,
+    )
 }
 
 fn combined_entry<'a>(source_root: &'a str, item: &'a Value, destination: &'a str, sha256: &'a str) -> manifest::Entry<'a> {

@@ -12,7 +12,7 @@ Each `proposed_destination` is relative to the selected output directory. With a
 
 `plan` chooses the first valid date: Takeout JSON, embedded EXIF `DateTimeOriginal`, standard JPEG XMP (`exif:DateTimeOriginal` or `xmp:CreateDate`), filename, then file modification time. EXIF is read from JPEG or TIFF headers; metadata reads are bounded to the first MiB. Filename dates use `YYYYMMDD_HHMMSS` or `YYYYMMDD-HHMMSS`, optionally preceded by `IMG_`, `VID_`, `PXL_`, or `DSC_`. Dates without a timezone are treated as UTC; explicit offsets are normalized to UTC. Modification time is a last-resort estimate; epoch or earlier values are treated as unknown. `capture_status` identifies the selected source or the JSON issue when no date is usable.
 
-These fallbacks are a preview only. `run --copy` still uses Takeout JSON for chronological paths, so existing libraries can resume without changing destinations.
+New chronological copies use the same date priority as `plan`. On resume, `run --copy` retains registered chronological paths even if a better date becomes available. It reserves those paths before naming new copies and still checks their hashes. The preview does not read the destination manifest, so it may propose a different path for an already registered file.
 
 Within each layout, planned paths are compared case-insensitively. A later collision receives the first eight SHA-256 characters before the extension, plus a counter if needed. The plan does not check existing files in the destination or create directories or copies.
 

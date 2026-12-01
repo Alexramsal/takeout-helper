@@ -38,7 +38,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String
 fn main() -> ExitCode {
     match parse_args(env::args().skip(1)) {
         Ok(Command::Plan { input, output }) => {
-            match plan::preview(&input, &output)
+            match plan::scan(&input, &output)
                 .and_then(|report| plan::write_report(io::stdout().lock(), &report))
             {
                 Ok(()) => ExitCode::SUCCESS,

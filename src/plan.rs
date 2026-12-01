@@ -7,15 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub fn preview(input: &Path, output: &Path) -> io::Result<Value> {
-    inventory(input, output, true)
-}
-
 pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
-    inventory(input, output, false)
-}
-
-fn inventory(input: &Path, output: &Path, preview: bool) -> io::Result<Value> {
     let mut directories = vec![input.to_owned()];
     let mut media = Vec::new();
     let mut sidecars = HashSet::new();
@@ -51,7 +43,7 @@ fn inventory(input: &Path, output: &Path, preview: bool) -> io::Result<Value> {
         let matched_sidecar = find_sidecar(&path, &sidecars);
         let (mut capture_timestamp, mut capture_status) = capture_time(matched_sidecar.map(PathBuf::as_path));
         let filename = relative.rsplit('/').next().expect("media path has a filename");
-        if preview && capture_timestamp.is_none() {
+        if capture_timestamp.is_none() {
             if let Some((timestamp, source)) = crate::capture::fallback(&path, filename) {
                 capture_timestamp = Some(timestamp);
                 capture_status = source;
@@ -171,7 +163,7 @@ fn is_year_bucket(folder: &str) -> bool {
         .any(|year| year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-fn unique_destination(path: String, sha256: &str, occupied: &mut HashSet<String>) -> String {
+pub(crate) fn unique_destination(path: String, sha256: &str, occupied: &mut HashSet<String>) -> String {
     if occupied.insert(path.to_lowercase()) {
         return path;
     }
@@ -186,7 +178,7 @@ fn unique_destination(path: String, sha256: &str, occupied: &mut HashSet<String>
     candidate
 }
 
-fn chronological_destination(filename: &str, timestamp: Option<i64>) -> String {
+pub(crate) fn chronological_destination(filename: &str, timestamp: Option<i64>) -> String {
     let Some(timestamp) = timestamp else {
         return format!("date-unknown/{filename}");
     };

@@ -68,6 +68,33 @@ pub fn open_read_only(output: &Path) -> io::Result<Connection> {
     Ok(db)
 }
 
+pub struct RegisteredCopy {
+    pub source: String,
+    pub destination: String,
+    pub sha256: String,
+    pub album_target: bool,
+}
+
+pub fn chronological(db: &Connection, root: &str) -> io::Result<Vec<RegisteredCopy>> {
+    let has_memberships: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'album_memberships' AND type = 'table')",
+        [], |row| row.get(0),
+    ).map_err(db_error)?;
+    let targets = if has_memberships {
+        "EXISTS(SELECT 1 FROM album_memberships WHERE chronological_destination = copies.destination)"
+    } else {
+        "0"
+    };
+    let mut query = db.prepare(&format!(
+        "SELECT source_path, destination, sha256, {targets} FROM copies
+         WHERE source_root = ?1 AND destination NOT LIKE 'Albums/%' ORDER BY destination"
+    )).map_err(db_error)?;
+    let rows = query.query_map([root], |row| Ok(RegisteredCopy {
+        source: row.get(0)?, destination: row.get(1)?, sha256: row.get(2)?, album_target: row.get(3)?,
+    })).map_err(db_error)?;
+    rows.collect::<Result<_, _>>().map_err(db_error)
+}
+
 pub struct Entry<'a> {
     pub source_root: &'a str,
     pub source_path: &'a str,
@@ -107,6 +134,17 @@ impl Entry<'_> {
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, "A different manifest entry already exists for this destination"));
             }
         } else {
+            if !self.destination.starts_with("Albums/") {
+                let other: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM copies WHERE source_root = ?1 AND source_path = ?2
+                     AND destination NOT LIKE 'Albums/%')",
+                    params![self.source_root, self.source_path], |row| row.get(0),
+                ).map_err(db_error)?;
+                if other {
+                    return Err(io::Error::new(io::ErrorKind::AlreadyExists,
+                        "A chronological path was already registered for this source; rerun to reload the manifest"));
+                }
+            }
             if destination_exists()? {
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Destination already exists and is not registered"));
             }
