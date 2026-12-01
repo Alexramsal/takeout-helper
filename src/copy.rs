@@ -325,7 +325,8 @@ fn save_report(output: &Path, report: Value) -> io::Result<Value> {
     Ok(report)
 }
 
-fn persist_report(output: &Path, report: &Value) -> io::Result<()> {
+/// Save a JSON report under the first unused numbered name, without replacing files.
+pub fn persist_report(output: &Path, report: &Value) -> io::Result<PathBuf> {
     fs::create_dir_all(output)?;
     let (staged, mut file) = StagedCopy::new(output)?;
     plan::write_report(&mut file, report)?;
@@ -338,8 +339,9 @@ fn persist_report(output: &Path, report: &Value) -> io::Result<()> {
         } else {
             format!("takeout-report-{number}.json")
         };
-        match fs::hard_link(&staged.0, output.join(name)) {
-            Ok(()) => return Ok(()),
+        let path = output.join(name);
+        match fs::hard_link(&staged.0, &path) {
+            Ok(()) => return Ok(path),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }

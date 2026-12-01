@@ -27,6 +27,8 @@ S18. “Conectar la copia y la verificación a indicadores de progreso y probar 
 
 S19. “Add cooperative pause and resume at safe copy boundaries. Use a multi-file fixture to prove that pausing stops further publication and resuming reuses completed copies without overwriting them, then passes SHA-256 verification.”
 
+S20. “Add Open destination and Export report to the verified-results screen. Test in native Linux that both actions target the completed export and cannot overwrite an existing report.”
+
 ## Tasks
 - T1 | S1-S4 | inline | complete | Parser rejects `run` without `--copy` and validates required paths
 - T2a | S2,S5,S7,S8 | inline | complete | `1385d71`: read-only media inventory, sidecar filenames, SHA-256, JSON stdout
@@ -53,6 +55,8 @@ S19. “Add cooperative pause and resume at safe copy boundaries. Use a multi-fi
 - T4.progress | S18 | inline | complete | Evidence L55; commit subject `feat: show desktop export progress`.
 
 - T4.pause | S19 | inline | complete | Evidence L59; commit subject `feat: pause and resume desktop exports`; Risk item 4: copy boundary and asynchronous pause ordering.
+
+- T4.results | S20 | inline | complete | Evidence L62; commit subject `feat: add verified export actions`; Risk item 2: native opener and report destination boundaries.
 
 ## Log
 L1. User request: implement the active Takeout Helper goal.
@@ -114,3 +118,6 @@ L56. “Add cooperative pause and resume at safe copy boundaries. Use a multi-fi
 L57. RED: missing copy checkpoints and Pause control. GREEN: desktop 12/12, CLI 20/20, Node fixture exercises pause/resume and confirms final result. Multi-file fixture pauses after one publication in all three layouts, preserves the completed file modification time and source bytes, then verifies every destination hash. Independent verification pending.
 L58. Offline Linux build passed. CLI plan/run/verify stdout, stderr and exit codes matched 87bc3aa. Native consent and verified export passed (ok: 1). Dedicated native Pause/Resume smoke was inconclusive: first run showed Pause and Copying, but the harness did not activate Pause; second run did not reach the confirmation dialog.
 L59. Independent verification found no blockers. Four distinct probes retained: before first publication, before report, tampered completed copy, and between canonical copy and album link. Existing multi-file desktop fixture covers mid-export and all layouts. Offline root 24/24, desktop 12/12, Node fixture and diff check passed. Independent CLI surface and manifest differential matched baseline. Native pause/resume activation remains unverified. RDD off. Rollback boundary: core checkpoints, desktop pause state/controls, tests and docs.
+L60. “Add Open destination and Export report to the verified-results screen. Test in native Linux that both actions target the completed export and cannot overwrite an existing report.”
+L61. RED: verified result actions missing in the UI fixture. GREEN: native Linux keyboard activated Open destination and the OS folder handler received the exact verified destination. Native folder picker exported a byte-identical numbered JSON and left the pre-existing report and source untouched. CLI collision case matched eec4736 in stdout, stderr, exit, and report bytes. Independent verification pending.
+L62. Independent S20 verification found no blockers. Retained probes cover paused exports, source-tree and missing-folder refusals, exact report bytes, occupied names and symlinks. Final offline suites: root 25/25, desktop 15/15, Node fixture and diff check passed. Native Linux proof and CLI differential in L61. RDD off. Rollback boundary: verified results state, folder and report actions, shared report publication return path, tests and docs.

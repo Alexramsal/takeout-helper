@@ -28,8 +28,35 @@ for (const id of ['layout', 'write-capture-date']) {
   });
 }
 
+function hideVerifiedResults() {
+  get('verified-results').hidden = true;
+  get('result-status').textContent = '';
+}
+
+for (const [id, command] of [['open-destination', 'open_destination'], ['export-report', 'export_report']]) {
+  get(id).addEventListener('click', async () => {
+    if (busy || get('verified-results').hidden) return;
+    busy = true;
+    updateControls();
+    get('error').textContent = '';
+    get('result-status').textContent = '';
+    try {
+      const path = await core.invoke(command);
+      if (path) get('result-status').textContent = `Report saved: ${path}`;
+    } catch (error) {
+      get('error').textContent = String(error);
+    } finally {
+      busy = false;
+      updateControls();
+      get(id).focus();
+    }
+  });
+}
+
 function updateControls() {
   for (const control of controls) control.disabled = busy;
+  get('open-destination').disabled = busy;
+  get('export-report').disabled = busy;
   get('analyze').disabled = busy || !folders.source || !folders.destination;
   get('layout').disabled = busy;
   get('write-capture-date').disabled = busy;
@@ -50,6 +77,7 @@ for (const kind of Object.keys(folders)) {
       get(`${kind}-path`).textContent = folder;
       get('results').hidden = true;
       currentPlan = null;
+      hideVerifiedResults();
       setPaused(false);
       get('status').textContent = `${kind === 'source' ? 'Source' : 'Destination'} folder selected.`;
     } catch (error) {
@@ -80,6 +108,7 @@ get('planner').addEventListener('submit', async event => {
   updateControls();
   get('results').hidden = true;
   currentPlan = null;
+  hideVerifiedResults();
   setPaused(false);
   get('error').textContent = '';
   get('status').textContent = 'Analyzing folders. No files are being written.';
@@ -152,6 +181,7 @@ get('copy-and-verify').addEventListener('click', async () => {
   busy = true;
   updateControls();
   get('error').textContent = '';
+  hideVerifiedResults();
   get('status').textContent = 'Confirm the export to start copying and verification.';
   const bar = get('export-progress');
   const progress = new core.Channel();
@@ -181,7 +211,10 @@ get('copy-and-verify').addEventListener('click', async () => {
       get('status').textContent = 'Copy paused. Completed copies were kept. Resume and verify to continue.';
       return;
     }
-    if (result !== null) setPaused(false);
+    if (result !== null) {
+      setPaused(false);
+      get('verified-results').hidden = false;
+    }
     get('status').textContent = result === null ? 'Export declined. No files were written.'
       : `Copied: ${result.copied}. Reused: ${result.reused}. Library entries verified: ${result.verified}.`;
   } catch (error) {
@@ -195,10 +228,11 @@ get('copy-and-verify').addEventListener('click', async () => {
     await pauseRequest;
     busy = false;
     updateControls();
-    get('copy-and-verify').focus();
+    get(get('verified-results').hidden ? 'copy-and-verify' : 'open-destination').focus();
   }
 });
 
+hideVerifiedResults();
 updateControls();
 
 function renderTimeline(years, undated) {

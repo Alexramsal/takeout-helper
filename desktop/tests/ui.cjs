@@ -22,12 +22,17 @@ let exportCalls = 0;
 let notifyExport;
 let finishPause;
 let pauseCalls = 0;
+const resultActions = [];
 const controls = [{}, {}, {}];
 const context = {
   document: { getElementById: element, createElement: node, querySelectorAll: () => controls },
   window: { __TAURI__: { dialog: { open: async () => dialogs.shift() }, core: { Channel: class {}, invoke: async (name, args) => {
     if (name === 'cancel_preview') { cancelCalls++; finish(null); return; }
     if (name === 'pause_export') { pauseCalls++; finishPause({ paused: true }); return true; }
+    if (name === 'open_destination' || name === 'export_report') {
+      resultActions.push([name, args]);
+      return name === 'export_report' ? '/fixture/reports/takeout-report-2.json' : undefined;
+    }
     if (name === 'copy_and_verify') {
       assert.equal(args.input, '/fixture/source');
       assert.equal(args.output, '/fixture/destination');
@@ -110,8 +115,14 @@ const context = {
   notifyExport('verifying');
   assert.match(element('status').textContent, /Copied: 2.*verified: 4/);
   assert.equal(element('export-progress').hidden, true);
+  assert.equal(element('verified-results').hidden, false);
+  await element('open-destination').click();
+  await element('export-report').click();
+  assert.deepEqual(resultActions, [['open_destination', undefined], ['export_report', undefined]]);
+  assert.match(element('result-status').textContent, /takeout-report-2.json/);
   await exportButton.click();
   assert.match(element('error').textContent, /verification found issues/);
+  assert.equal(element('verified-results').hidden, true);
   assert.equal(element('status').textContent, '');
   assert.equal(element('export-progress').hidden, true);
   const pausing = exportButton.click();

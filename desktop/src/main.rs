@@ -1,7 +1,7 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
 use serde_json::{json, Value};
-use std::{io, path::Path, sync::{Arc, atomic::{AtomicU8, Ordering}}};
+use std::{io, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicU8, Ordering}}};
 use takeout_helper::{copy::CopyBoundary, plan::ScanProgress};
 
 const IDLE: u8 = 0;
@@ -190,6 +190,7 @@ fn export_with_confirmation(
     mut progress: impl FnMut(ExportPhase),
     proceed: impl FnMut(CopyBoundary) -> bool,
     confirm: impl FnOnce(&Path, &Path) -> bool,
+    complete: impl FnOnce(VerifiedExport),
 ) -> Result<Value, String> {
     use takeout_helper::{copy, verify};
 
@@ -227,13 +228,16 @@ fn export_with_confirmation(
         return Err(format!("Export finished, but verification found issues: {} missing, {} changed, {} pending, {} unreadable.",
             checked["missing"], checked["changed"], checked["pending"], checked["unreadable"]));
     }
-    Ok(json!({"copied": copied["copied"], "reused": copied["reused"], "verified": checked["ok"]}))
+    let summary = json!({"copied": copied["copied"], "reused": copied["reused"], "verified": checked["ok"]});
+    complete(VerifiedExport { input, output, report: copied });
+    Ok(summary)
 }
 
 #[tauri::command]
 async fn copy_and_verify(
     window: tauri::WebviewWindow,
     jobs: tauri::State<'_, Jobs>,
+    results: tauri::State<'_, Results>,
     input: String,
     output: String,
     layout: String,
@@ -243,6 +247,8 @@ async fn copy_and_verify(
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
 
     let job = jobs.acquire(CONFIRMING_EXPORT)?;
+    let results = results.0.clone();
+    *results.lock().map_err(|_| "Verified results are unavailable")? = None;
     tauri::async_runtime::spawn_blocking(move || {
         export_with_confirmation(Path::new(&input), Path::new(&output), &layout, write_capture_date, |phase| {
             if phase == ExportPhase::Copying { job.begin_export(); }
@@ -256,6 +262,8 @@ async fn copy_and_verify(
                 source.display(), destination.display());
             window.dialog().message(message).title("Confirm export").parent(&window)
                 .buttons(MessageDialogButtons::YesNo).blocking_show_with_result() == MessageDialogResult::Yes
+        }, |completed| {
+            if let Ok(mut result) = results.lock() { *result = Some(completed); }
         })
     }).await.map_err(|error| format!("Cannot complete export: {error}"))?
 }
@@ -265,11 +273,74 @@ fn pause_export(jobs: tauri::State<'_, Jobs>) -> bool {
     jobs.pause_export()
 }
 
+struct VerifiedExport {
+    input: PathBuf,
+    output: PathBuf,
+    report: Value,
+}
+
+impl VerifiedExport {
+    fn save_report(&self, directory: &Path) -> io::Result<PathBuf> {
+        let directory = directory.canonicalize()?;
+        if directory.starts_with(&self.input) {
+            return Err(io::Error::other("Choose a folder outside the Takeout source"));
+        }
+        takeout_helper::copy::persist_report(&directory, &self.report)
+    }
+}
+
+#[derive(Default)]
+struct Results(Arc<Mutex<Option<VerifiedExport>>>);
+
+#[tauri::command]
+fn open_destination(jobs: tauri::State<'_, Jobs>, results: tauri::State<'_, Results>) -> Result<(), String> {
+    let _job = jobs.acquire(FINISHING_EXPORT)?;
+    let result = results.0.lock().map_err(|_| "Verified results are unavailable")?;
+    let path = &result.as_ref().ok_or("No verified export")?.output;
+    if path.canonicalize().ok().as_ref() != Some(path) || !path.is_dir() {
+        return Err("The verified destination is no longer available".into());
+    }
+    #[cfg(target_os = "windows")]
+    let opener = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let opener = "/usr/bin/open";
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let opener = "/usr/bin/xdg-open";
+    let mut child = std::process::Command::new(opener).arg(path).spawn()
+        .map_err(|error| format!("Cannot open destination: {error}"))?;
+    std::thread::spawn(move || { let _ = child.wait(); });
+    Ok(())
+}
+
+#[tauri::command]
+async fn export_report(
+    window: tauri::WebviewWindow,
+    jobs: tauri::State<'_, Jobs>,
+    results: tauri::State<'_, Results>,
+) -> Result<Option<PathBuf>, String> {
+    use tauri_plugin_dialog::{DialogExt, FilePath};
+
+    let job = jobs.acquire(FINISHING_EXPORT)?;
+    let results = results.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _job = job;
+        let result = results.lock().map_err(|_| "Verified results are unavailable")?;
+        let completed = result.as_ref().ok_or("No verified export")?;
+        match window.dialog().file().set_parent(&window).set_title("Choose a folder for the report").blocking_pick_folder() {
+            Some(FilePath::Path(directory)) => completed.save_report(&directory).map(Some)
+                .map_err(|error| format!("Cannot export report: {error}")),
+            Some(_) => Err("Choose a local folder".into()),
+            None => Ok(None),
+        }
+    }).await.map_err(|error| format!("Cannot export report: {error}"))?
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Jobs::default())
-        .invoke_handler(tauri::generate_handler![preview, cancel_preview, copy_and_verify, pause_export])
+        .manage(Results::default())
+        .invoke_handler(tauri::generate_handler![preview, cancel_preview, copy_and_verify, pause_export, open_destination, export_report])
         .run(tauri::generate_context!())
         .expect("Cannot start Takeout Helper");
 }
@@ -282,6 +353,28 @@ mod tests {
     struct Fixture(PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn verified_report_export_uses_completed_run_and_keeps_existing_files() {
+        let (_root, input, output) = fresh("verified-report");
+        let reports = output.join("reports");
+        fs::create_dir(&reports).unwrap();
+        fs::write(input.join("photo.jpg"), b"abc").unwrap();
+        fs::write(output.join("takeout-report.json"), b"old library report").unwrap();
+        fs::write(reports.join("takeout-report.json"), b"keep this report").unwrap();
+        let mut completed = None;
+        export_with_confirmation(&input, &output, "chronological", false, |_| {}, |_| true,
+            |_, _| true, |result| completed = Some(result)).unwrap();
+        let completed = completed.unwrap();
+        assert_eq!(completed.output, output.canonicalize().unwrap());
+        assert!(completed.save_report(&input).is_err());
+        assert_eq!(fs::read_dir(&input).unwrap().count(), 1);
+        let exported = completed.save_report(&reports).unwrap();
+        assert!(exported.ends_with("takeout-report-2.json"));
+        assert_eq!(fs::read(exported).unwrap(), fs::read(output.join("takeout-report-2.json")).unwrap());
+        assert_eq!(fs::read(reports.join("takeout-report.json")).unwrap(), b"keep this report");
+        assert_eq!(fs::read(output.join("takeout-report.json")).unwrap(), b"old library report");
     }
 
     #[test]
@@ -342,7 +435,7 @@ mod tests {
                 assert_eq!(fs::read(&destination).unwrap(), b"abc");
                 fs::write(&destination, b"xyz").unwrap();
             }
-        }, |_| true, |_, _| true);
+        }, |_| true, |_, _| true, |_| {});
         assert_eq!(phases, [ExportPhase::Copying, ExportPhase::Verifying]);
         assert!(result.unwrap_err().contains("1 changed"));
         assert_eq!(fs::read(&source).unwrap(), b"abc");
@@ -358,7 +451,7 @@ mod tests {
         fs::create_dir(&output).unwrap();
         let source = input.join("Trip/photo.jpg");
         fs::write(&source, b"abc").unwrap();
-        let export = |confirmed| export_with_confirmation(&input, &output, "albums", false, |_| {}, |_| true, |_, _| confirmed);
+        let export = |confirmed| export_with_confirmation(&input, &output, "albums", false, |_| {}, |_| true, |_, _| confirmed, |_| {});
         assert_eq!(export(false).unwrap(), Value::Null);
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
         assert_eq!(fs::read(&source).unwrap(), b"abc");
@@ -476,6 +569,67 @@ mod tests {
         }
     }
 
+    fn tree_snapshot(root: &Path) -> Vec<(String, Vec<u8>, SystemTime)> {
+        fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, Vec<u8>, SystemTime)>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                if path.is_dir() { walk(&path, base, out); }
+                else {
+                    let rel = path.strip_prefix(base).unwrap().to_string_lossy().into_owned();
+                    out.push((rel, fs::read(&path).unwrap(), entry.metadata().unwrap().modified().unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, root, &mut out);
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn probe_s20_report_export_refuses_source_tree_and_never_touches_source() {
+        let (root, input, output) = fresh("s20-source-refusal");
+        fs::create_dir_all(input.join("Trip/deeper")).unwrap();
+        fs::write(input.join("Trip/photo.jpg"), b"abc").unwrap();
+        let before = tree_snapshot(&input);
+        let mut completed = None;
+        export_with_confirmation(&input, &output, "chronological", false, |_| {}, |_| true,
+            |_, _| true, |result| completed = Some(result)).unwrap();
+        let completed = completed.unwrap();
+        for target in [input.clone(), input.join("Trip"), input.join("Trip/deeper")] {
+            let error = completed.save_report(&target).unwrap_err().to_string();
+            assert!(error.contains("outside the Takeout source"), "{target:?}: {error}");
+        }
+        let missing = root.0.join("not-created");
+        assert!(completed.save_report(&missing).is_err());
+        assert!(!missing.exists(), "refused export must not create the folder");
+        let external = root.0.join("reports");
+        fs::create_dir(&external).unwrap();
+        let exported = completed.save_report(&external).unwrap();
+        assert!(exported.ends_with("takeout-report.json"));
+        assert_eq!(tree_snapshot(&input), before, "source bytes and mtimes must be untouched");
+        for dir in [&external, &output] {
+            for entry in fs::read_dir(dir).unwrap() {
+                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                assert!(!name.ends_with(".partial"), "staging leftover {name} in {}", dir.display());
+            }
+        }
+    }
+
+    #[test]
+    fn probe_s20_paused_export_keeps_verified_results_empty_and_writes_no_report() {
+        let (_root, input, output) = fresh("s20-pause-results");
+        fs::write(input.join("photo.jpg"), b"abc").unwrap();
+        let mut completed = None;
+        let result = export_with_confirmation(&input, &output, "chronological", false, |_| {},
+            |boundary| !matches!(boundary, CopyBoundary::BeforeReport),
+            |_, _| true, |result| completed = Some(result)).unwrap();
+        assert_eq!(result, json!({"paused": true}));
+        assert!(completed.is_none(), "paused export must not register verified results");
+        assert!(!output.join("takeout-report.json").exists());
+    }
+
     fn fresh(tag: &str) -> (Fixture, PathBuf, PathBuf) {
         let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
         let root = std::env::temp_dir().join(format!("probe-{tag}-{}-{stamp}", std::process::id()));
@@ -491,7 +645,7 @@ mod tests {
         let (_root, input, output) = fresh("layout");
         fs::write(input.join("photo.jpg"), b"x").unwrap();
         let mut asked = false;
-        let result = export_with_confirmation(&input, &output, "bogus", false, |_| {}, |_| true, |_, _| { asked = true; true });
+        let result = export_with_confirmation(&input, &output, "bogus", false, |_| {}, |_| true, |_, _| { asked = true; true }, |_| {});
         assert_eq!(result.unwrap_err(), "Unknown export layout");
         assert!(!asked);
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
@@ -500,24 +654,24 @@ mod tests {
     #[test]
     fn probe_relative_paths_rejected() {
         let (_root, input, output) = fresh("relative");
-        let result = export_with_confirmation(&input, Path::new("relative/out"), "chronological", false, |_| {}, |_| true, |_, _| true);
+        let result = export_with_confirmation(&input, Path::new("relative/out"), "chronological", false, |_| {}, |_| true, |_, _| true, |_| {});
         assert_eq!(result.unwrap_err(), "Choose two absolute folder paths");
-        let result = export_with_confirmation(Path::new("relative/in"), &output, "chronological", false, |_| {}, |_| true, |_, _| true);
+        let result = export_with_confirmation(Path::new("relative/in"), &output, "chronological", false, |_| {}, |_| true, |_, _| true, |_| {});
         assert_eq!(result.unwrap_err(), "Choose two absolute folder paths");
     }
 
     #[test]
     fn probe_overlap_and_missing_rejected() {
         let (root, input, _output) = fresh("overlap");
-        let result = export_with_confirmation(&input, &input, "chronological", false, |_| {}, |_| true, |_, _| true);
+        let result = export_with_confirmation(&input, &input, "chronological", false, |_| {}, |_| true, |_, _| true, |_| {});
         assert_eq!(result.unwrap_err(), "Choose two existing folders that do not overlap");
         let nested = input.join("out");
         fs::create_dir(&nested).unwrap();
-        let result = export_with_confirmation(&input, &nested, "chronological", false, |_| {}, |_| true, |_, _| true);
+        let result = export_with_confirmation(&input, &nested, "chronological", false, |_| {}, |_| true, |_, _| true, |_| {});
         assert!(result.unwrap_err().contains("overlap"));
-        let result = export_with_confirmation(&root.0.join("gone"), &input, "chronological", false, |_| {}, |_| true, |_, _| true);
+        let result = export_with_confirmation(&root.0.join("gone"), &input, "chronological", false, |_| {}, |_| true, |_, _| true, |_| {});
         assert!(result.unwrap_err().starts_with("Source folder:"));
-        let result = export_with_confirmation(&input, &root.0.join("gone"), "chronological", false, |_| {}, |_| true, |_, _| true);
+        let result = export_with_confirmation(&input, &root.0.join("gone"), "chronological", false, |_| {}, |_| true, |_, _| true, |_| {});
         assert!(result.unwrap_err().starts_with("Destination folder:"));
     }
 
@@ -538,7 +692,7 @@ mod tests {
         let (_root, input, output) = fresh("decline");
         let bytes: &[u8] = b"original-bytes";
         fs::write(input.join("photo.jpg"), bytes).unwrap();
-        assert_eq!(export_with_confirmation(&input, &output, "both", false, |_| {}, |_| true, |_, _| false).unwrap(), Value::Null);
+        assert_eq!(export_with_confirmation(&input, &output, "both", false, |_| {}, |_| true, |_, _| false, |_| {}).unwrap(), Value::Null);
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
         assert_eq!(fs::read(input.join("photo.jpg")).unwrap(), bytes);
     }
@@ -547,7 +701,7 @@ mod tests {
     fn probe_success_uses_core_copy_and_verify_same_hash() {
         let (_root, input, output) = fresh("success");
         fs::write(input.join("photo.jpg"), b"abc").unwrap();
-        let result = export_with_confirmation(&input, &output, "chronological", false, |_| {}, |_| true, |_, _| true).unwrap();
+        let result = export_with_confirmation(&input, &output, "chronological", false, |_| {}, |_| true, |_, _| true, |_| {}).unwrap();
         assert_eq!(result["copied"], 1);
         assert_eq!(result["verified"], 1);
         let (report, clean) = takeout_helper::verify::run(&output).unwrap();
