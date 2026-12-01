@@ -63,6 +63,34 @@ fn check_write_access(path: &Path) -> io::Result<()> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path).map(drop)
 }
 
+fn timeline(report: &Value, job: &Job) -> io::Result<(Vec<Value>, usize)> {
+    use std::collections::BTreeMap;
+
+    let mut years = BTreeMap::<&str, BTreeMap<u8, (usize, u64)>>::new();
+    let mut undated = 0;
+    for file in report["files"].as_array().into_iter().flatten() {
+        job.check()?;
+        let path = file["proposed_destination"].as_str().expect("planner destination");
+        let mut parts = path.split('/');
+        let year = parts.next().expect("planner year or undated bucket");
+        if year == "date-unknown" {
+            undated += 1;
+            continue;
+        }
+        let month = parts.next().and_then(|part| part.parse().ok()).expect("planner month");
+        let (count, bytes) = years.entry(year).or_default().entry(month).or_default();
+        *count += 1;
+        *bytes += file["bytes"].as_u64().expect("planner byte count");
+    }
+    let timeline = years.into_iter().map(|(year, months)| {
+        let months: Vec<_> = months.into_iter().map(|(month, (count, bytes))| {
+            json!({"month": month, "count": count, "bytes": bytes})
+        }).collect();
+        json!({"year": year, "months": months})
+    }).collect();
+    Ok((timeline, undated))
+}
+
 fn analyze(input: &Path, output: &Path, job: &Job, progress: impl FnMut(ScanProgress)) -> Result<Value, String> {
     let report = takeout_helper::desktop_plan_with(input, output, || job.check(), progress);
     if job.is_cancelled() { return Ok(Value::Null) }
@@ -70,10 +98,12 @@ fn analyze(input: &Path, output: &Path, job: &Job, progress: impl FnMut(ScanProg
     let output = output.canonicalize().map_err(|error| format!("Destination folder: {error}"))?;
     check_write_access(&output).map_err(|error| format!("Destination is not writable: {error}"))?;
     let available = fs2::available_space(&output).map_err(|error| format!("Cannot check free space: {error}"))?;
+    let (timeline, undated) = timeline(&report, job).map_err(|error| error.to_string())?;
     Ok(json!({
         "media": report["media"], "sidecars": report["sidecars"],
         "duplicate_files": report["duplicate_files"], "media_bytes": report["media_bytes"],
         "available_bytes": available,
+        "timeline": timeline, "undated": undated,
     }))
 }
 
@@ -128,6 +158,26 @@ mod tests {
     }
 
     #[test]
+    fn timeline_counts_duplicate_entries_and_undated_files() {
+        let report = json!({"files": [
+            {"proposed_destination": "2021/02/video.mp4", "bytes": 20},
+            {"proposed_destination": "2020/12/photo.jpg", "bytes": 5},
+            {"proposed_destination": "2020/12/copy.jpg", "bytes": 5, "duplicate_of": "photo.jpg"},
+            {"proposed_destination": "date-unknown/undated.jpg", "bytes": 7}
+        ]});
+        let jobs = Jobs::default();
+        let job = jobs.start().unwrap();
+        let (years, undated) = timeline(&report, &job).unwrap();
+        assert_eq!(json!(years), json!([
+            {"year": "2020", "months": [{"month": 12, "count": 2, "bytes": 10}]},
+            {"year": "2021", "months": [{"month": 2, "count": 1, "bytes": 20}]}
+        ]));
+        assert_eq!(undated, 1);
+        jobs.cancel();
+        assert!(timeline(&report, &job).is_err());
+    }
+
+    #[test]
     fn analyzes_real_folders_with_no_write_probe() {
         let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
         let root = Fixture(std::env::temp_dir().join(format!("takeout-gui-{}-{stamp}", std::process::id())));
@@ -156,6 +206,7 @@ mod tests {
         let report = analyze(&input, &output, &job, |_| {}).unwrap();
         assert_eq!(report["media"], 1);
         assert_eq!(report["media_bytes"], 5);
+        assert_eq!(report["timeline"][0]["months"][0]["count"], 1);
         assert!(report["available_bytes"].is_u64());
         assert_eq!(fs::read(input.join("photo.jpg")).unwrap(), b"photo");
         assert_eq!(fs::read_dir(&input).unwrap().count(), 1);

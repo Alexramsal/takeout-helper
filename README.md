@@ -76,6 +76,8 @@ The first screen opens an offline folder picker for an extracted Takeout and an 
 
 Analysis shows an indeterminate discovery phase, then the number of files checked. **Cancel analysis** stops the scan cooperatively, including between read chunks while hashing. An in-flight filesystem call must return first. After cancellation, analyze the same folders again to start fresh. The discovery animation is suppressed when reduced motion is enabled.
 
+The read-only chronological preview groups media by UTC year and month, using the same proposed destinations as the CLI planner. It counts duplicate entries and lists the number of files without a resolved date separately.
+
 The desktop crate has a separate lockfile; the CLI still builds with its existing Rust toolchain. On Linux, install the [Tauri build prerequisites](https://v2.tauri.app/start/prerequisites/) and use Rust 1.97.1 or later. For the versioned Ubuntu toolchain:
 
 ```bash

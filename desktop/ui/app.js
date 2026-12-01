@@ -83,6 +83,7 @@ get('planner').addEventListener('submit', async event => {
       ? 'Not enough free space for the estimated media data.'
       : 'Media estimate fits. Filesystem overhead and future space changes are not included.';
     get('space-warning').textContent = warning;
+    renderTimeline(plan.timeline, plan.undated);
     get('results').hidden = false;
     get('status').textContent = `Plan ready. ${plan.media} media files. ${warning}`;
   } catch (error) {
@@ -102,3 +103,20 @@ get('planner').addEventListener('submit', async event => {
 });
 
 updateControls();
+
+function renderTimeline(years, undated) {
+  const content = get('years');
+  content.replaceChildren();
+  get('timeline-note').textContent = `Files without a date: ${undated}`;
+  for (const { year, months } of years) {
+    const heading = document.createElement('h4');
+    heading.textContent = String(year);
+    const list = document.createElement('ul');
+    for (const { month, count, bytes } of months) {
+      const item = document.createElement('li');
+      item.textContent = `${String(month).padStart(2, '0')}: ${count} files, ${bytes.toLocaleString('en')} bytes`;
+      list.append(item);
+    }
+    content.append(heading, list);
+  }
+}
