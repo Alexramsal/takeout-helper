@@ -24,6 +24,7 @@ S11. "Ambas: biblioteca cronológica + referencias/enlaces; copias solo si no ha
 - T2b.copy | S3,S4,S5,S9 | inline | complete | Verified chronological copies without replacement; risk item 4; evidence in L15–L16.
 - T2b.resume | S4,S5,S6 | inline | complete | SQLite-backed chronological resumption; risk items 4 and 5; evidence in L18–L19
 - T2b.verify | S2,S5 | inline | complete | Read-only integrity check; risk item 2; evidence in L21–L22
+- T2b.report | S4,S5 | inline | complete | Persist JSON without replacement; risk item 4; evidence in L24–L25.
 - T2b.2 | S5-S10 | inline | pending | Other date sources, manifest, copy, verification, output layouts
 - T3 | S11 | inline | pending | Album references after core proof
 - T4 | GUI | inline | pending | Tauri UI after core proof
@@ -51,3 +52,6 @@ L19. Independent scratch verification reported no blockers for T2b.resume; paren
 L20. “Implementar `verify --output Fotos` en modo de solo lectura: comparar el SHA-256 de cada copia con el manifiesto SQLite y probar que informa archivos faltantes o alterados sin modificar la biblioteca ni el manifiesto.”
 L21. RED: verify returned the old unavailable response. GREEN: 12 locked offline tests passed; the new CLI fixture checks clean, missing, changed and escaping manifest paths, with no change to file bytes or manifest bytes/mtime. No dependency changes. RDD off; independent containment check pending.
 L22. Independent verification found no blockers for T2b.verify, including manifest path confinement and the read-only SQLite connection. Parent reran the locked offline suite: 12 passed. Next unit: persist a copy-run JSON report without replacing unrelated files.
+L23. “Guardar takeout-report.json al finalizar run --copy y probar con archivos sintéticos que el reporte es válido y que no se sobrescribe un archivo existente.” Use numbered reports when the base name is occupied so successful resumptions retain their own reports.
+L24. RED: report file missing. GREEN: 13 locked offline tests passed, including persisted bytes identical to stdout, first report and unrelated numbered file unchanged, successful reuse with a fresh numbered report. No dependencies or parser changed; rustfmt unavailable. Independent concurrent-publication verification pending.
+L25. Independent review confirmed report persistence and no-replace semantics. Parent probe confirmed two successful concurrent same-input runs publish two complete reports matching stdout; a pre-existing report symlink and its target were preserved, sources unchanged, no staging artifacts remained, and a failed run did not publish a report. Parent locked offline suite: 13 passed. Next unit: select and execute album layout.

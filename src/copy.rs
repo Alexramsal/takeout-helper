@@ -57,7 +57,32 @@ pub fn run(input: &Path, output: &Path) -> io::Result<Value> {
     }
     report["copied"] = json!(copied);
     report["reused"] = json!(reused);
+    persist_report(&output, &report).map_err(|error| {
+        io::Error::new(error.kind(), format!("Cannot save JSON report in {}: {error}", output.display()))
+    })?;
     Ok(report)
+}
+
+fn persist_report(output: &Path, report: &Value) -> io::Result<()> {
+    fs::create_dir_all(output)?;
+    let (staged, mut file) = StagedCopy::new(output)?;
+    plan::write_report(&mut file, report)?;
+    file.sync_all()?;
+    drop(file);
+
+    for number in 1.. {
+        let name = if number == 1 {
+            "takeout-report.json".to_owned()
+        } else {
+            format!("takeout-report-{number}.json")
+        };
+        match fs::hard_link(&staged.0, output.join(name)) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("an unused report name must exist")
 }
 
 // Resolve the existing ancestor before creating anything; never interpret missing `..` paths.
@@ -111,6 +136,15 @@ fn ensure_destination_directory(root: &Path, parent: &Path) -> io::Result<()> {
 
 struct StagedCopy(PathBuf);
 
+impl StagedCopy {
+    fn new(parent: &Path) -> io::Result<(Self, File)> {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
+        let path = parent.join(format!(".takeout-{}-{stamp}.partial", std::process::id()));
+        let file = OpenOptions::new().write(true).create_new(true).open(&path)?;
+        Ok((Self(path), file))
+    }
+}
+
 impl Drop for StagedCopy {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
@@ -131,10 +165,8 @@ fn copy_verified(source: &Path, destination: &Path, expected_hash: &str) -> io::
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
-    let temp_path = destination.with_file_name(format!(".takeout-{}-{stamp}.partial", std::process::id()));
-    let mut temporary = OpenOptions::new().write(true).create_new(true).open(&temp_path)?;
-    let staged = StagedCopy(temp_path);
+    let parent = destination.parent().expect("destination has parent");
+    let (staged, mut temporary) = StagedCopy::new(parent)?;
     let copied = io::copy(&mut File::open(source)?, &mut temporary)
         .and_then(|_| temporary.sync_all());
     drop(temporary);

@@ -348,7 +348,8 @@ fn verify_reports_missing_and_changed_copies_without_writing() {
     assert_eq!(fs::read(folder.join("changed.jpg")).unwrap(), b"altered");
     assert_eq!(fs::read(folder.join("ok.jpg")).unwrap(), b"ok.jpg");
     assert!(!folder.join("missing.jpg").exists());
-    assert_eq!(fs::read_dir(&output).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 3);
+    assert_eq!(fs::read(output.join("takeout-report.json")).unwrap(), copy.stdout);
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
     assert_eq!(fs::read(input.join("changed.jpg")).unwrap(), b"changed.jpg");
     assert_eq!(fs::read(input.join("missing.jpg")).unwrap(), b"missing.jpg");
@@ -365,4 +366,44 @@ fn verify_reports_missing_and_changed_copies_without_writing() {
     assert_eq!(report["files"][0]["destination"], "../Takeout/ok.jpg");
     assert!(report["files"][0]["actual_sha256"].is_null());
     assert_eq!(fs::read(&manifest).unwrap(), before);
+}
+
+#[test]
+fn run_persists_each_report_without_replacing_existing_reports() {
+    let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let fixture = Fixture(std::env::temp_dir().join(format!("takeout-report-{}-{id}", std::process::id())));
+    let input = fixture.0.join("Takeout");
+    let output = fixture.0.join("Fotos");
+    fs::create_dir_all(&input).unwrap();
+    fs::write(input.join("a.jpg"), b"original").unwrap();
+    let run = || {
+        let result = Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
+            .args(["run", "--copy", "--input"])
+            .arg(&input)
+            .arg("--output")
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        assert!(result.stderr.is_empty());
+        result.stdout
+    };
+    let first = run();
+    let report_path = output.join("takeout-report.json");
+    assert_eq!(fs::read(&report_path).unwrap(), first);
+    let report: serde_json::Value = serde_json::from_slice(&first).unwrap();
+    assert_eq!(report["copied"], 1);
+    assert_eq!(report["reused"], 0);
+
+    let unrelated = output.join("takeout-report-2.json");
+    fs::write(&unrelated, b"unrelated").unwrap();
+    let resumed = run();
+    assert_eq!(fs::read(output.join("takeout-report-3.json")).unwrap(), resumed);
+    let report: serde_json::Value = serde_json::from_slice(&resumed).unwrap();
+    assert_eq!(report["copied"], 0);
+    assert_eq!(report["reused"], 1);
+    assert_eq!(fs::read(&report_path).unwrap(), first);
+    assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated");
+    assert_eq!(fs::read(input.join("a.jpg")).unwrap(), b"original");
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 5);
 }
