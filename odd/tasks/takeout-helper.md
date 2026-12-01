@@ -16,6 +16,7 @@ S10. "Álbumes: Albums/<nombre>/."
 S11. "Ambas: biblioteca cronológica + referencias/enlaces; copias solo si no hay opción segura."
 S12. "Fecha: JSON, EXIF/XMP, nombre, sistema. Incertidumbre: `date-unknown/`."
 S13. "Escritura EXIF/XMP solo en copias, opcional."
+S14. "Implementar la primera pantalla de Tauri 2 reutilizando el núcleo Rust: selección de carpetas por teclado, validación de acceso y espacio, y ejecución de plan sin escribir archivos."
 
 ## Tasks
 - T1 | S1-S4 | inline | complete | Parser rejects `run` without `--copy` and validates required paths
@@ -33,7 +34,8 @@ S13. "Escritura EXIF/XMP solo en copias, opcional."
 - T3.date | S2,S7,S12 | inline | complete | Read-only capture-date fallback preview; risk item 3; evidence in L33–L34.
 - T3.export-date | S4–S6,S9,S11,S12 | inline | complete | Date fallbacks for new exports; prior destinations pinned; risk items 3, 4; evidence in L36–L37.
 - T3.write-date | S3–S6,S8,S11,S13 | inline | complete | Optional capture-date metadata on staged JPEGs; risk items 1 and 4; evidence L39–L40.
-- T4 | GUI | inline | pending | Tauri UI after core proof
+- T4a | S2,S14 | inline | complete | Shared read-only desktop planning and directory checks; evidence L42.
+- T4b | S14 | inline | blocked | Native keyboard folder selection, destination write-access and free-space checks, runtime proof; requires Tauri 2 build prerequisites.
 
 ## Log
 L1. User request: implement the active Takeout Helper goal.
@@ -76,3 +78,5 @@ L37. Independent verification found no blockers for T3.export-date. Parent confi
 L38. “Implementar la escritura opcional de la fecha de captura en EXIF/XMP sobre copias JPEG temporales, sin reemplazar metadatos existentes. Probar con fixtures que los originales quedan intactos y que `verify` comprueba el SHA-256 de las copias publicadas.”
 L39. RED: option unavailable on baseline. GREEN: 19 locked offline tests passed; all layouts, plain copy retained, original files and sidecars unchanged, published SHA-256 verified, tampering rejected, and missing edited copy reproduced after sidecar changed. Baseline differential: plan, default copy/resume, verify outputs identical; v1 verify did not change database bytes. Independent verification pending.
 L40. Independent suite passed: 19 candidate, 18 baseline; no blockers reported. Parent matched all nine candidate files, reran the focused CLI fixture, parsed EXIF and XMP independently, compared both manifest hashes to actual bytes, and recovered from a simulated publish/commit gap after changing the source sidecar. RDD off; rustfmt unavailable. Real cancellation, power loss, disk full and other operating systems untested.
+L41. “Implementar la primera pantalla de Tauri 2 reutilizando el núcleo Rust: selección de carpetas por teclado, validación de acceso y espacio, y ejecución de plan sin escribir archivos.” Linux has Rust 1.75, no cached Tauri 2, and no WebKitGTK 4.1/GTK 3 development packages. Continue with the reusable read-only core; defer the native integration and filesystem capacity probe.
+L42. RED: desktop fixture could not import a shared crate. GREEN: desktop folder fixture and all 19 prior checks passed offline. CLI differential matched stdout, stderr and exit for help, plan, run refusal, copy and verify vs ad4ad2a. No Tauri build, free-space or destination write-access proof; native work blocked by prerequisites.

@@ -1,9 +1,4 @@
-mod capture;
-mod copy;
-mod manifest;
-mod metadata;
-mod plan;
-mod verify;
+use takeout_helper::{copy, plan, verify};
 
 use std::{env, io, path::PathBuf, process::ExitCode};
 

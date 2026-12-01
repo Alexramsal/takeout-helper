@@ -69,3 +69,7 @@ cargo run -- verify --output Fotos
 ```
 
 Stop any active copy before verifying. The command opens the existing manifest in read-only mode and hashes each registered destination. JSON on stdout lists `ok`, `missing`, `changed`, `pending`, and `unreadable` results, with expected and actual SHA-256 where available. Exit code `0` means all entries are verified and match; `1` means the report contains issues; `2` means verification could not produce a report. It does not repair files, update the manifest, or inspect unregistered files. WAL-mode manifests are refused to avoid shared-memory writes.
+
+## Desktop planning core
+
+The desktop adapter can call `takeout_helper::desktop_plan(input, output)` with two existing folders. It checks read access, rejects overlapping folders, and returns the CLI planner's JSON without creating files. `media_bytes` estimates media payload size, not actual required disk space. The native Tauri screen, destination write-access check, and free-space probe are not implemented yet.
