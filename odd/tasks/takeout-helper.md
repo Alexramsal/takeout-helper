@@ -1,0 +1,32 @@
+# Takeout Helper MVP
+Objective: safe local Rust CLI for Google Photos Takeout; GUI follows the stable core.
+Branch: feature/takeout-helper-core. Delivery: work-unit commits. Runner: cargo test.
+
+## Specs
+S1. "App local Rust, ligera, multiplataforma."
+S2. "plan primero; no modifica."
+S3. "run --copy explícito."
+S4. "Nunca mover/sobrescribir por defecto."
+S5. "Hashes, SQLite, reporte JSON."
+S6. "Reanuda tras corte, cancelación, disco lleno."
+S7. "Empareja medio + JSON."
+S8. "Duplicados SHA-256; informar, no borrar."
+S9. "Cronológica: YYYY/MM."
+S10. "Álbumes: Albums/<nombre>/."
+S11. "Ambas: biblioteca cronológica + referencias/enlaces; copias solo si no hay opción segura."
+
+## Tasks
+- T1 | S1-S4 | inline | complete | Parser rejects `run` without `--copy` and validates required paths
+- T2a | S2,S5,S7,S8 | inline | complete | Read-only media inventory, sidecar filenames, SHA-256, JSON stdout
+- T2b | S5-S10 | inline | pending | Metadata extraction, manifest, copy, verification, output layouts
+- T3 | S11 | inline | pending | Album references after core proof
+- T4 | GUI | inline | pending | Tauri UI after core proof
+
+## Log
+L1. User request: implement the active Takeout Helper goal.
+L2. Scope starts with the safe CLI core; GUI depends on a verified core.
+L3. T1 verified: `cargo test` passes; plan accepts required paths; run refuses without `--copy` and does not change files. `cargo fmt` unavailable in installed Rust package.
+L4. Current request: “Implementar plan real: escanear medios y sidecars JSON, calcular SHA-256, producir takeout-report.json sin modificar archivos, con tests de fixtures.”
+L5. T2a (inline): scan an extracted Takeout folder, associate sibling JSON names, report SHA-256 and duplicates to stdout; the CLI itself creates no report file. T2b: metadata values, safe copy, SQLite, verification and layout remain pending. Pre-existing T2 draft fails to compile with E0382. Prior T1 RED was not observed.
+L6. T2a: fixture failed against the text-only CLI, then passed against JSON stdout. `cargo test --locked --offline`: four passing tests (three unit, one CLI). `cargo fmt -- --check`: unavailable. Review mode off. Independent verification pending for the dependency changes. Engram mirror pending if project is not registered in the memory store.
+L7. Independent disposable-copy verification passed: SHA-256 values, both sidecar naming patterns, duplicate attribution, unchanged inputs and run refusal with exit 2. CLI refusal probe added; locked offline suite: five tests passed.

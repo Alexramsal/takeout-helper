@@ -1,0 +1,76 @@
+use std::{fs, path::PathBuf, process::Command, time::SystemTime};
+
+struct Fixture(PathBuf);
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn plan_reports_media_sidecars_and_duplicates_without_writes() {
+    let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let fixture = Fixture(std::env::temp_dir().join(format!("takeout-plan-{}-{id}", std::process::id())));
+    let input = fixture.0.join("Takeout");
+    let output = fixture.0.join("Fotos");
+    let album = input.join("Album");
+    fs::create_dir_all(&album).unwrap();
+    let files: [(&str, &[u8]); 6] = [
+        ("a.jpg", b"abc"),
+        ("a.jpg.json", b"{}"),
+        ("b.jpg", b"abc"),
+        ("c.MP4", b"video"),
+        ("c.MP4.supplemental-metadata.json", b"{}"),
+        ("other.json", b"{}"),
+    ];
+    for (name, bytes) in files {
+        fs::write(album.join(name), bytes).unwrap();
+    }
+
+    let result = Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
+        .args(["plan", "--input"])
+        .arg(&input)
+        .arg("--output")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert!(result.stderr.is_empty());
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(json["media"], 3);
+    assert_eq!(json["sidecars"], 3);
+    assert_eq!(json["unpaired_media"], 1);
+    assert_eq!(json["duplicate_files"], 1);
+    assert_eq!(json["media_bytes"], 11);
+    assert_eq!(json["files"][0]["sha256"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq!(json["files"][0]["sidecar"], "Album/a.jpg.json");
+    assert_eq!(json["files"][1]["duplicate_of"], "Album/a.jpg");
+    assert!(json["files"][1]["sidecar"].is_null());
+    assert_eq!(json["files"][2]["sidecar"], "Album/c.MP4.supplemental-metadata.json");
+    assert!(!output.exists());
+    assert_eq!(fs::read_dir(&input).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&album).unwrap().count(), files.len());
+    for (name, bytes) in files {
+        assert_eq!(fs::read(album.join(name)).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn run_without_copy_refuses_before_creating_output() {
+    let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let fixture = Fixture(std::env::temp_dir().join(format!("takeout-refuse-{}-{id}", std::process::id())));
+    fs::create_dir(&fixture.0).unwrap();
+    let output = fixture.0.join("Fotos");
+    let result = Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
+        .args(["run", "--input"])
+        .arg(&fixture.0)
+        .arg("--output")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Refusing to run without --copy"));
+    assert!(!output.exists());
+}

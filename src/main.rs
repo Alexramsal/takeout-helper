@@ -1,0 +1,81 @@
+mod plan;
+
+use std::{env, io, path::PathBuf, process::ExitCode};
+
+const USAGE: &str = "Usage:\n  takeout-helper plan --input <Takeout> --output <Fotos>\n  takeout-helper run --copy --input <Takeout> --output <Fotos>\n  takeout-helper verify --output <Fotos>\n\nSafety:\n  plan writes its JSON report to stdout and never changes files.\n  run requires --copy and will never move or overwrite source files.";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Command { Plan { input: PathBuf, output: PathBuf }, Run { input: PathBuf, output: PathBuf }, Verify { output: PathBuf }, Help }
+
+fn required_path(value: Option<String>, flag: &str) -> Result<PathBuf, String> { value.map(PathBuf::from).ok_or_else(|| format!("Missing required {flag}.\n\n{USAGE}")) }
+fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
+    let mut args = args.into_iter(); let Some(command) = args.next() else { return Ok(Command::Help) };
+    if matches!(command.as_str(), "help" | "--help" | "-h") { return Ok(Command::Help) }
+    let (mut input, mut output, mut copy) = (None, None, false);
+    while let Some(flag) = args.next() { match flag.as_str() { "--input" => input = args.next(), "--output" => output = args.next(), "--copy" => copy = true, _ => return Err(format!("Unknown option: {flag}\n\n{USAGE}")) } }
+    match command.as_str() {
+        "plan" => Ok(Command::Plan { input: required_path(input, "--input")?, output: required_path(output, "--output")? }),
+        "run" if copy => Ok(Command::Run { input: required_path(input, "--input")?, output: required_path(output, "--output")? }),
+        "run" => Err(format!("Refusing to run without --copy. No files were changed.\n\n{USAGE}")),
+        "verify" => Ok(Command::Verify { output: required_path(output, "--output")? }),
+        _ => Err(format!("Unknown command: {command}\n\n{USAGE}")),
+    }
+}
+fn main() -> ExitCode {
+    match parse_args(env::args().skip(1)) {
+        Ok(Command::Plan { input, output }) => {
+            match plan::scan(&input, &output)
+                .and_then(|report| plan::write_report(io::stdout().lock(), &report))
+            {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("Cannot produce plan for {}: {error}", input.display());
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Ok(Command::Run { input, output }) => {
+            eprintln!("Copy mode is not implemented yet. No files were changed.");
+            eprintln!("Input: {}\nOutput: {}", input.display(), output.display());
+            ExitCode::from(2)
+        }
+        Ok(Command::Verify { output }) => {
+            eprintln!("Verification is not implemented yet. No files were changed.");
+            eprintln!("Output: {}", output.display());
+            ExitCode::from(2)
+        }
+        Ok(Command::Help) => {
+            println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_requires_input_and_output() {
+        assert!(parse_args(["plan", "--input", "Takeout"].map(String::from)).is_err());
+    }
+
+    #[test]
+    fn run_refuses_without_explicit_copy() {
+        let error = parse_args(["run", "--input", "Takeout", "--output", "Fotos"].map(String::from))
+            .unwrap_err();
+        assert!(error.contains("Refusing to run without --copy"));
+    }
+
+    #[test]
+    fn run_accepts_explicit_copy() {
+        assert_eq!(
+            parse_args(["run", "--copy", "--input", "Takeout", "--output", "Fotos"].map(String::from)),
+            Ok(Command::Run { input: "Takeout".into(), output: "Fotos".into() })
+        );
+    }
+}
