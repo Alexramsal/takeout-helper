@@ -54,6 +54,9 @@ fn plan_reports_media_sidecars_and_duplicates_without_writes() {
     assert_eq!(json["files"][1]["capture_status"], "missing_sidecar");
     assert!(json["files"][2]["capture_timestamp"].is_null());
     assert_eq!(json["files"][2]["capture_status"], "invalid_sidecar");
+    assert_eq!(json["files"][0]["proposed_destination"], "2020/01/2020-01-01_12-30-00_a.jpg");
+    assert_eq!(json["files"][1]["proposed_destination"], "date-unknown/b.jpg");
+    assert_eq!(json["files"][2]["proposed_destination"], "date-unknown/c.MP4");
     assert!(!output.exists());
     assert_eq!(fs::read_dir(&input).unwrap().count(), 1);
     assert_eq!(fs::read_dir(&album).unwrap().count(), files.len());

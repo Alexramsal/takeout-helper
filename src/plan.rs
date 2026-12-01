@@ -40,6 +40,10 @@ pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
         let relative = report_path(input, &path)?;
         let matched_sidecar = find_sidecar(&path, &sidecars);
         let (capture_timestamp, capture_status) = capture_time(matched_sidecar.map(PathBuf::as_path));
+        let proposed_destination = chronological_destination(
+            relative.rsplit('/').next().expect("media path has a filename"),
+            capture_timestamp,
+        );
         let sidecar = matched_sidecar
             .map(|path| report_path(input, path))
             .transpose()?;
@@ -59,6 +63,7 @@ pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
             "sidecar": sidecar,
             "capture_timestamp": capture_timestamp,
             "capture_status": capture_status,
+            "proposed_destination": proposed_destination,
             "sha256": sha256,
             "bytes": size,
             "duplicate_of": duplicate_of,
@@ -125,6 +130,36 @@ fn capture_time(sidecar: Option<&Path>) -> (Option<i64>, &'static str) {
         }
         _ => (None, "invalid_timestamp"),
     }
+}
+
+fn chronological_destination(filename: &str, timestamp: Option<i64>) -> String {
+    let Some(timestamp) = timestamp else {
+        return format!("date-unknown/{filename}");
+    };
+    let days = timestamp.div_euclid(86_400);
+    let seconds = timestamp.rem_euclid(86_400);
+    let (year, month, day) = civil_date(days);
+    let hour = seconds / 3600;
+    let minute = seconds / 60 % 60;
+    let second = seconds % 60;
+    format!("{year:04}/{month:02}/{year:04}-{month:02}-{day:02}_{hour:02}-{minute:02}-{second:02}_{filename}")
+}
+
+// Gregorian conversion in 400-year cycles, with March as the first month:
+// https://howardhinnant.github.io/date_algorithms.html#civil_from_days
+fn civil_date(days_since_epoch: i64) -> (i64, i64, i64) {
+    let days = days_since_epoch + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524
+        - day_of_era / 146_096)
+        / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let march_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * march_month + 2) / 5 + 1;
+    let month = if march_month < 10 { march_month + 3 } else { march_month - 9 };
+    let year = era * 400 + year_of_era + i64::from(month <= 2);
+    (year, month, day)
 }
 
 fn report_path(input: &Path, path: &Path) -> io::Result<String> {
