@@ -78,6 +78,8 @@ Analysis shows an indeterminate discovery phase, then the number of files checke
 
 The read-only chronological preview groups media by UTC year and month, using the same proposed destinations as the CLI planner. It counts duplicate entries and lists the number of files without a resolved date separately.
 
+The export options preview chronological, album-only, or combined output, including estimated media bytes and the effect of adding missing capture-date metadata to new JPEG copies. Changing an option does not rescan or write files. Estimates do not account for existing copies or filesystem overhead; this screen does not start a copy.
+
 The desktop crate has a separate lockfile; the CLI still builds with its existing Rust toolchain. On Linux, install the [Tauri build prerequisites](https://v2.tauri.app/start/prerequisites/) and use Rust 1.97.1 or later. For the versioned Ubuntu toolchain:
 
 ```bash

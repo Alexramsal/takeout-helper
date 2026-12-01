@@ -30,12 +30,13 @@ const context = {
     args.progress?.onmessage({ phase: 'hashing', done: 2, total: 3 });
     if (calls === 1) return new Promise(resolve => { finish = resolve; });
     if (reject) throw 'Destination is not writable';
-    return { media: 3, sidecars: 1, duplicate_files: 1, media_bytes: 4096, available_bytes: 100,
-      undated: 0, timeline: [{ year: 2020, months: [{ month: 1, count: 2, bytes: 2048 }, { month: 2, count: 1, bytes: 2048 }] }]
+    return { media: 3, sidecars: 1, duplicate_files: 1, media_bytes: 4096, available_bytes: 2500,
+      album_entries: 2, album_bytes: 2000, unique_bytes: 3000, undated: 0, timeline: [{ year: 2020, months: [{ month: 1, count: 2, bytes: 2048 }, { month: 2, count: 1, bytes: 2048 }] }]
     };
   } } } },
 };
 (async () => {
+  element('layout').value = 'chronological';
   vm.runInNewContext(fs.readFileSync(path.join(root, 'app.js'), 'utf8'), context);
   assert.equal(element('analyze').disabled, true);
   await element('source').click();
@@ -59,10 +60,29 @@ const context = {
   assert.equal(year.textContent, '2020');
   assert.deepEqual(months.children.map(month => month.textContent), ['01: 2 files, 2,048 bytes', '02: 1 files, 2,048 bytes']);
   assert.equal(element('timeline-note').textContent, 'Files without a date: 0');
+  assert.match(element('layout-preview').textContent, /3 chronological files/);
+  element('layout').value = 'albums';
+  element('layout').change();
+  assert.match(element('layout-preview').textContent, /2 album files.*1 without an album/);
+  assert.equal(element('timeline').hidden, true);
+  assert.match(element('space-warning').textContent, /estimate fits/);
+  element('layout').value = 'both';
+  element('layout').change();
+  assert.match(element('layout-preview').textContent, /2 chronological files.*2 album links/);
+  assert.equal(element('timeline').hidden, false);
+  assert.match(element('space-warning').textContent, /Not enough/);
+  assert.match(element('metadata-preview').textContent, /Preserve/);
+  element('write-capture-date').checked = true;
+  element('write-capture-date').change();
+  assert.match(element('metadata-preview').textContent, /new JPEG copies only/);
+  element('write-capture-date').checked = false;
+  element('write-capture-date').change();
+  assert.match(element('metadata-preview').textContent, /Preserve/);
+  assert.equal(calls, 2);
   reject = true;
   await element('planner').submit({ preventDefault() {} });
   assert.equal(element('results').hidden, true);
   assert.match(element('error').textContent, /not writable/);
   assert.equal(element('analyze').disabled, false);
-  console.log('Folder selection, cancellation, preview, space warning and error recovery passed');
+  console.log('Folder selection, cancellation, layout and metadata previews, space warnings and error recovery passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

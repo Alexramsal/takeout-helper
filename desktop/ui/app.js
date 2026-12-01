@@ -5,6 +5,13 @@ const folders = { source: null, destination: null };
 const controls = document.querySelectorAll('#planner button');
 let busy = false;
 let cancellation;
+let currentPlan;
+
+for (const id of ['layout', 'write-capture-date']) {
+  get(id).addEventListener('change', () => {
+    if (currentPlan) renderExportPreview(currentPlan);
+  });
+}
 
 function updateControls() {
   for (const control of controls) control.disabled = busy;
@@ -20,6 +27,7 @@ for (const kind of Object.keys(folders)) {
       folders[kind] = folder;
       get(`${kind}-path`).textContent = folder;
       get('results').hidden = true;
+      currentPlan = null;
       get('status').textContent = `${kind === 'source' ? 'Source' : 'Destination'} folder selected.`;
       updateControls();
     } catch (error) {
@@ -45,6 +53,7 @@ get('planner').addEventListener('submit', async event => {
   busy = true;
   updateControls();
   get('results').hidden = true;
+  currentPlan = null;
   get('error').textContent = '';
   get('status').textContent = 'Analyzing folders. No files are being written.';
   get('scan').hidden = false;
@@ -79,13 +88,11 @@ get('planner').addEventListener('submit', async event => {
     const metrics = get('metrics');
     metrics.textContent = `Media: ${plan.media} · JSON sidecars: ${plan.sidecars} · Duplicates: ${plan.duplicate_files}\n`
       + `Media data: ${plan.media_bytes.toLocaleString()} bytes · Free space: ${plan.available_bytes.toLocaleString()} bytes`;
-    const warning = plan.media_bytes > plan.available_bytes
-      ? 'Not enough free space for the estimated media data.'
-      : 'Media estimate fits. Filesystem overhead and future space changes are not included.';
-    get('space-warning').textContent = warning;
     renderTimeline(plan.timeline, plan.undated);
+    currentPlan = plan;
+    renderExportPreview(plan);
     get('results').hidden = false;
-    get('status').textContent = `Plan ready. ${plan.media} media files. ${warning}`;
+    get('status').textContent = `Plan ready. ${plan.media} media files.`;
   } catch (error) {
     get('status').textContent = '';
     get('error').textContent = String(error);
@@ -119,4 +126,25 @@ function renderTimeline(years, undated) {
     }
     content.append(heading, list);
   }
+}
+
+function renderExportPreview(plan) {
+  const layout = get('layout').value;
+  let bytes = plan.media_bytes;
+  let description = `${plan.media} chronological files.`;
+  if (layout === 'albums') {
+    bytes = plan.album_bytes;
+    description = `${plan.album_entries} album files; ${plan.media - plan.album_entries} without an album will be skipped.`;
+  } else if (layout === 'both') {
+    bytes = plan.unique_bytes;
+    description = `${plan.media - plan.duplicate_files} chronological files and ${plan.album_entries} album links. Album links require filesystem support.`;
+  }
+  get('timeline').hidden = layout === 'albums';
+  get('layout-preview').textContent = `${description} Estimated media data: ${bytes.toLocaleString()} bytes.`;
+  get('metadata-preview').textContent = get('write-capture-date').checked
+    ? 'Add missing EXIF/XMP capture dates to new JPEG copies only, when a date is available.'
+    : 'Preserve metadata as-is.';
+  get('space-warning').textContent = bytes > plan.available_bytes
+    ? 'Not enough free space for the estimated media data.'
+    : 'Media estimate fits. Existing copies, metadata changes and filesystem overhead are not accounted for.';
 }

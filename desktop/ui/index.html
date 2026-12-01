@@ -35,10 +35,26 @@
   <section id="results" aria-labelledby="results-title" hidden>
     <h2 id="results-title">Plan summary</h2>
     <p id="metrics"></p>
-    <p id="space-warning"></p>
-    <h3>Chronological preview (UTC)</h3>
-    <p id="timeline-note"></p>
-    <div id="years"></div>
+    <fieldset>
+      <legend>Export options</legend>
+      <label for="layout">Library layout</label>
+      <select id="layout">
+        <option value="chronological">Chronological (year and month)</option>
+        <option value="albums">Albums only</option>
+        <option value="both">Chronological and albums</option>
+      </select>
+      <p><label><input id="write-capture-date" type="checkbox"> Add missing capture-date metadata to JPEG copies</label></p>
+    </fieldset>
+    <div role="status" aria-atomic="true">
+      <p id="layout-preview"></p>
+      <p id="metadata-preview"></p>
+      <p id="space-warning"></p>
+    </div>
+    <div id="timeline">
+      <h3>Source media by capture date (UTC)</h3>
+      <p id="timeline-note"></p>
+      <div id="years"></div>
+    </div>
   </section>
 </main>
 </body>

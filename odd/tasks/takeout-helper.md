@@ -41,6 +41,7 @@ S16. "Plan: vista anual/mensual; elegir salida, metadata, copia." This unit cove
 - T4b | S14 | inline | complete | Native folder picker, read-only destination checks, plan and cancellable progress; risk items 3, 4, 5; evidence L44–L47.
 - T4c | S2,S15 | inline | complete (`a7821f4`) | Cancelable analysis and progress; evidence L47–L48.
 - T4.timeline | S2,S16 | inline | complete | Read-only annual/monthly view; evidence L49.
+- T4.options | S2,S16 | inline | complete | Read-only layout and JPEG metadata options; evidence L51.
 
 ## Log
 L1. User request: implement the active Takeout Helper goal.
@@ -93,3 +94,4 @@ L47. RED: desktop fixture could not resolve the scan progress or job controls be
 L48. Independent cancellation check reported no blockers; parent native smoke supplied keyboard proof. Cancellation is in a7821f4.
 L49. RED: Node did not render month rows. GREEN: desktop 2/2 (including no writes and grouping of duplicates and undated entries), CLI 20/20, and Node preview/cancellation/error fixtures. No shared scanner or CLI changes. Real screen-reader and cross-platform checks remain open. No copy action exposed.
 L50. Linux desktop binary built with locked offline dependencies. Existing X11 keyboard smoke did not reach the summary in this run; native timeline interaction and assistive-technology proof remain unverified.
+L51. “Añadir al plan los controles de diseño de salida y metadatos. Probar con un fixture que cambiar esas opciones actualiza la vista previa sin escribir en origen ni destino.” RED: missing layout summary. GREEN: desktop 3/3, CLI 20/20, Node fixture updates the three layouts, space warning and date policy without extra IPC. Rust fixture preserves source bytes and leaves destination empty. Linux build offline; controls not exercised with native keyboard or screen reader. No change to CLI/core or copy behavior.

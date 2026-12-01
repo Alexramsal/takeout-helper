@@ -99,11 +99,26 @@ fn analyze(input: &Path, output: &Path, job: &Job, progress: impl FnMut(ScanProg
     check_write_access(&output).map_err(|error| format!("Destination is not writable: {error}"))?;
     let available = fs2::available_space(&output).map_err(|error| format!("Cannot check free space: {error}"))?;
     let (timeline, undated) = timeline(&report, job).map_err(|error| error.to_string())?;
+    let mut album_entries = 0;
+    let mut album_bytes = 0;
+    let mut unique_bytes = 0;
+    for file in report["files"].as_array().expect("planner files") {
+        job.check().map_err(|error| error.to_string())?;
+        let bytes = file["bytes"].as_u64().expect("planner byte count");
+        if file["proposed_album_destination"].is_string() {
+            album_entries += 1;
+            album_bytes += bytes;
+        }
+        if file["duplicate_of"].is_null() {
+            unique_bytes += bytes;
+        }
+    }
     Ok(json!({
         "media": report["media"], "sidecars": report["sidecars"],
         "duplicate_files": report["duplicate_files"], "media_bytes": report["media_bytes"],
         "available_bytes": available,
         "timeline": timeline, "undated": undated,
+        "album_entries": album_entries, "album_bytes": album_bytes, "unique_bytes": unique_bytes,
     }))
 }
 
@@ -175,6 +190,34 @@ mod tests {
         assert_eq!(undated, 1);
         jobs.cancel();
         assert!(timeline(&report, &job).is_err());
+    }
+
+    #[test]
+    fn summarizes_layouts_without_writing() {
+        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let root = Fixture(std::env::temp_dir().join(format!("takeout-layout-{}-{stamp}", std::process::id())));
+        let input = root.0.join("source");
+        let output = root.0.join("destination");
+        fs::create_dir_all(input.join("Trip")).unwrap();
+        fs::create_dir(&output).unwrap();
+        let files = [("Trip/photo.jpg", b"abc".as_slice()), ("duplicate.jpg", b"abc"), ("video.mp4", b"12345")];
+        for (path, bytes) in files {
+            fs::write(input.join(path), bytes).unwrap();
+        }
+        let jobs = Jobs::default();
+        let report = analyze(&input, &output, &jobs.start().unwrap(), |_| {}).unwrap();
+        assert_eq!(report["media"], 3);
+        assert_eq!(report["media_bytes"], 11);
+        assert_eq!(report["duplicate_files"], 1);
+        assert_eq!(report["album_entries"], 1);
+        assert_eq!(report["album_bytes"], 3);
+        assert_eq!(report["unique_bytes"], 8);
+        for (path, bytes) in files {
+            assert_eq!(fs::read(input.join(path)).unwrap(), bytes);
+        }
+        assert_eq!(fs::read_dir(&input).unwrap().count(), 3);
+        assert_eq!(fs::read_dir(input.join("Trip")).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
     }
 
     #[test]
