@@ -18,4 +18,14 @@ cargo run -- plan --input Takeout --output Fotos > takeout-report.json
 cargo test --locked
 ```
 
-The CLI prints the report to stdout and does not create or alter files in either folder. The shell redirection in the second example saves it in your current directory; run it outside the input folder. `run` and `verify` still refuse without touching files.
+The CLI prints the report to stdout and does not create or alter files in either folder. The shell redirection in the second example saves it in your current directory; run it outside the input folder. `verify` still refuses without touching files.
+
+## Copy and verify
+
+```bash
+cargo run -- run --copy --input Takeout --output Fotos
+```
+
+This scans again and copies media to the chronological paths. Input and output directories must not overlap. Each copy is written into the destination filesystem, checked against the plan's SHA-256, then published without replacing an existing entry. This release requires a filesystem that supports hard links for that publish step; it never hard-links to the original. Use a destination you control and do not modify it while copying.
+
+The command stops on the first error; previously published copies remain. Successful runs write a JSON report to stdout. Sidecars remain in the source; embedded metadata is not edited. Resumption and the separate `verify` command are not yet available. An abrupt termination can leave a hidden `.takeout-*.partial` file in the destination.

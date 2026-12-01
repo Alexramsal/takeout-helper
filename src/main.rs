@@ -1,3 +1,4 @@
+mod copy;
 mod plan;
 
 use std::{env, io, path::PathBuf, process::ExitCode};
@@ -35,9 +36,15 @@ fn main() -> ExitCode {
             }
         }
         Ok(Command::Run { input, output }) => {
-            eprintln!("Copy mode is not implemented yet. No files were changed.");
-            eprintln!("Input: {}\nOutput: {}", input.display(), output.display());
-            ExitCode::from(2)
+            match copy::run(&input, &output)
+                .and_then(|report| plan::write_report(io::stdout().lock(), &report))
+            {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("Cannot complete copy: {error}");
+                    ExitCode::from(2)
+                }
+            }
         }
         Ok(Command::Verify { output }) => {
             eprintln!("Verification is not implemented yet. No files were changed.");

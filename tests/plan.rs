@@ -147,3 +147,106 @@ fn plan_previews_albums_and_disambiguates_paths_without_writes() {
     assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
     assert_eq!(fs::read(output.join("keep.txt")).unwrap(), b"unchanged");
 }
+
+#[test]
+fn run_copies_verified_media_without_replacing_existing_files() {
+    let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let fixture = Fixture(std::env::temp_dir().join(format!("takeout-copy-{}-{id}", std::process::id())));
+    let input = fixture.0.join("Takeout");
+    let output = fixture.0.join("Fotos");
+    let destination = output.join("2020/01/2020-01-01_12-30-00_a.jpg");
+    fs::create_dir_all(&input).unwrap();
+    fs::write(input.join("a.jpg"), b"abc").unwrap();
+    let sidecar = br#"{"photoTakenTime":{"timestamp":"1577881800"}}"#;
+    fs::write(input.join("a.jpg.json"), sidecar).unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
+            .args(["run", "--copy", "--input"])
+            .arg(&input)
+            .arg("--output")
+            .arg(&output)
+            .output()
+            .unwrap()
+    };
+    let result = run();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(result.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["copied"], 1);
+    assert_eq!(report["files"][0]["sha256"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq!(fs::read(&destination).unwrap(), b"abc");
+    fs::write(&destination, b"pre-existing").unwrap();
+    let result = run();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("already exists"));
+    assert_eq!(fs::read(&destination).unwrap(), b"pre-existing");
+    assert_eq!(fs::read_dir(destination.parent().unwrap()).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&input).unwrap().count(), 2);
+    assert_eq!(fs::read(input.join("a.jpg")).unwrap(), b"abc");
+    assert_eq!(fs::read(input.join("a.jpg.json")).unwrap(), sidecar);
+}
+
+#[test]
+fn competing_copies_publish_only_one_file() {
+    let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let fixture = Fixture(std::env::temp_dir().join(format!("takeout-race-{}-{id}", std::process::id())));
+    let output = fixture.0.join("Fotos");
+    let spawn = |name, bytes: &[u8]| {
+        let input = fixture.0.join(name);
+        fs::create_dir_all(&input).unwrap();
+        fs::write(input.join("a.jpg"), bytes).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
+            .args(["run", "--copy", "--input"])
+            .arg(input)
+            .arg("--output")
+            .arg(&output)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = spawn("first", b"first");
+    let second = spawn("second", b"second");
+    let first = first.wait_with_output().unwrap();
+    let second = second.wait_with_output().unwrap();
+    let (winner, loser, expected) = if first.status.success() {
+        (first, second, b"first".as_slice())
+    } else {
+        (second, first, b"second".as_slice())
+    };
+    assert!(winner.status.success());
+    assert_eq!(loser.status.code(), Some(2));
+    assert!(loser.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&loser.stderr).to_lowercase().contains("exist"));
+    assert_eq!(fs::read(output.join("date-unknown/a.jpg")).unwrap(), expected);
+    assert_eq!(fs::read_dir(output.join("date-unknown")).unwrap().count(), 1);
+    assert_eq!(fs::read(fixture.0.join("first/a.jpg")).unwrap(), b"first");
+    assert_eq!(fs::read(fixture.0.join("second/a.jpg")).unwrap(), b"second");
+}
+
+#[cfg(unix)]
+#[test]
+fn run_rejects_a_symlink_in_the_planned_destination() {
+    let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let fixture = Fixture(std::env::temp_dir().join(format!("takeout-link-{}-{id}", std::process::id())));
+    let input = fixture.0.join("Takeout");
+    let output = fixture.0.join("Fotos");
+    fs::create_dir_all(&input).unwrap();
+    fs::create_dir(&output).unwrap();
+    fs::write(input.join("a.jpg"), b"original").unwrap();
+    std::os::unix::fs::symlink(&input, output.join("date-unknown")).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
+        .args(["run", "--copy", "--input"])
+        .arg(&input)
+        .arg("--output")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("not a real directory"));
+    assert_eq!(fs::read_dir(&input).unwrap().count(), 1);
+    assert_eq!(fs::read(input.join("a.jpg")).unwrap(), b"original");
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
+}
