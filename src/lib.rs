@@ -10,6 +10,17 @@ use std::{fs, io, path::Path};
 /// Plan an export between two existing, disjoint directories without writing.
 /// `media_bytes` estimates payload size; free space and write access are not probed.
 pub fn desktop_plan(input: &Path, output: &Path) -> io::Result<serde_json::Value> {
+    desktop_plan_with(input, output, || Ok(()), |_| {})
+}
+
+/// Plan with a cooperative checkpoint and progress callback. An error from `check` stops the scan.
+pub fn desktop_plan_with(
+    input: &Path,
+    output: &Path,
+    check: impl Fn() -> io::Result<()>,
+    progress: impl FnMut(plan::ScanProgress),
+) -> io::Result<serde_json::Value> {
+    check()?;
     fn directory(path: &Path, label: &str) -> io::Result<std::path::PathBuf> {
         let check = || -> io::Result<_> {
             let resolved = path.canonicalize()?;
@@ -25,5 +36,5 @@ pub fn desktop_plan(input: &Path, output: &Path) -> io::Result<serde_json::Value
     if input.starts_with(&output) || output.starts_with(&input) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Input and output directories must not overlap"));
     }
-    plan::scan(&input, &output)
+    plan::scan_with(&input, &output, check, progress)
 }

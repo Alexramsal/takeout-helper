@@ -7,12 +7,30 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScanProgress {
+    Discovering,
+    Hashing { done: usize, total: usize },
+}
+
 pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
+    scan_with(input, output, || Ok(()), |_| {})
+}
+
+pub(crate) fn scan_with(
+    input: &Path,
+    output: &Path,
+    check: impl Fn() -> io::Result<()>,
+    mut progress: impl FnMut(ScanProgress),
+) -> io::Result<Value> {
+    progress(ScanProgress::Discovering);
     let mut directories = vec![input.to_owned()];
     let mut media = Vec::new();
     let mut sidecars = HashSet::new();
     while let Some(directory) = directories.pop() {
+        check()?;
         for entry in fs::read_dir(directory)? {
+            check()?;
             let entry = entry?;
             let kind = entry.file_type()?;
             let path = entry.path();
@@ -29,7 +47,10 @@ pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
             }
         }
     }
+    check()?;
     media.sort();
+    let total = media.len();
+    progress(ScanProgress::Hashing { done: 0, total });
 
     let mut first_by_hash: HashMap<String, String> = HashMap::new();
     let mut chronological_paths = HashSet::new();
@@ -39,6 +60,7 @@ pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
     let mut duplicate_files = 0;
     let mut unpaired_media = 0;
     for path in media {
+        check()?;
         let relative = report_path(input, &path)?;
         let matched_sidecar = find_sidecar(&path, &sidecars);
         let (mut capture_timestamp, mut capture_status) = capture_time(matched_sidecar.map(PathBuf::as_path));
@@ -52,7 +74,7 @@ pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
         let sidecar = matched_sidecar
             .map(|path| report_path(input, path))
             .transpose()?;
-        let (sha256, size) = hash_file(&path)
+        let (sha256, size) = hash_file_with(&path, &check)
             .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
         let proposed_destination = unique_destination(
             chronological_destination(filename, capture_timestamp),
@@ -82,7 +104,9 @@ pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
             "bytes": size,
             "duplicate_of": duplicate_of,
         }));
+        progress(ScanProgress::Hashing { done: files.len(), total });
     }
+    check()?;
 
     Ok(json!({
         "input": input.to_string_lossy(),
@@ -230,11 +254,17 @@ fn is_media(extension: &str) -> bool {
 }
 
 pub(crate) fn hash_file(path: &Path) -> io::Result<(String, u64)> {
+    hash_file_with(path, || Ok(()))
+}
+
+fn hash_file_with(path: &Path, check: impl Fn() -> io::Result<()>) -> io::Result<(String, u64)> {
+    check()?;
     let mut file = File::open(path)?;
     let mut digest = Sha256::new();
     let mut buffer = [0; 128 * 1024];
     let mut size = 0;
     loop {
+        check()?;
         let read = file.read(&mut buffer)?;
         if read == 0 {
             return Ok((format!("{:x}", digest.finalize()), size));

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Takeout Helper</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">TAKEOUT HELPER / LOCAL PLANNER</p>
+    <h1>Plan your photo library</h1>
+    <p>Choose your extracted Google Takeout folder and an existing destination. Planning never creates or changes files.</p>
+  </header>
+  <form id="planner" aria-label="Library folders">
+    <div class="folder">
+      <div><h2>01 / Takeout source</h2><p id="source-path">No folder selected</p></div>
+      <button type="button" id="source" aria-describedby="source-path">Choose source folder</button>
+    </div>
+    <div class="folder">
+      <div><h2>02 / Library destination</h2><p id="destination-path">No folder selected</p></div>
+      <button type="button" id="destination" aria-describedby="destination-path">Choose destination folder</button>
+    </div>
+    <button id="analyze" type="submit" disabled>Analyze folders</button>
+  </form>
+  <button id="cancel" type="button" disabled hidden>Cancel analysis</button>
+  <div id="scan" hidden>
+    <label for="scan-progress" id="scan-label">Analysis progress</label>
+    <progress id="scan-progress"></progress>
+  </div>
+  <p id="status" role="status" aria-atomic="true"></p>
+  <p id="error" role="alert"></p>
+  <section id="results" aria-labelledby="results-title" hidden>
+    <h2 id="results-title">Plan summary</h2>
+    <p id="metrics"></p>
+    <p id="space-warning"></p>
+  </section>
+</main>
+</body>
+</html>

@@ -2,3 +2,5 @@
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+/desktop/target/
+/desktop/gen/

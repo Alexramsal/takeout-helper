@@ -70,6 +70,17 @@ cargo run -- verify --output Fotos
 
 Stop any active copy before verifying. The command opens the existing manifest in read-only mode and hashes each registered destination. JSON on stdout lists `ok`, `missing`, `changed`, `pending`, and `unreadable` results, with expected and actual SHA-256 where available. Exit code `0` means all entries are verified and match; `1` means the report contains issues; `2` means verification could not produce a report. It does not repair files, update the manifest, or inspect unregistered files. WAL-mode manifests are refused to avoid shared-memory writes.
 
-## Desktop planning core
+## Desktop planner (Tauri 2)
 
-The desktop adapter can call `takeout_helper::desktop_plan(input, output)` with two existing folders. It checks read access, rejects overlapping folders, and returns the CLI planner's JSON without creating files. `media_bytes` estimates media payload size, not actual required disk space. The native Tauri screen, destination write-access check, and free-space probe are not implemented yet.
+The first screen opens an offline folder picker for an extracted Takeout and an existing destination. Use Tab to move between controls and Enter or Space to activate them. **Analyze folders** uses the same Rust planner as the CLI. It checks access without creating a test file and compares the media bytes with the destination filesystem's available bytes. This is an estimate, not a guarantee of space for an export. The screen does not copy files.
+
+Analysis shows an indeterminate discovery phase, then the number of files checked. **Cancel analysis** stops the scan cooperatively, including between read chunks while hashing. An in-flight filesystem call must return first. After cancellation, analyze the same folders again to start fresh. The discovery animation is suppressed when reduced motion is enabled.
+
+The desktop crate has a separate lockfile; the CLI still builds with its existing Rust toolchain. On Linux, install the [Tauri build prerequisites](https://v2.tauri.app/start/prerequisites/) and use Rust 1.97.1 or later. For the versioned Ubuntu toolchain:
+
+```bash
+RUSTC=rustc-1.97 cargo-1.97 build --manifest-path desktop/Cargo.toml --locked
+./desktop/target/debug/takeout-helper-desktop
+```
+
+Once dependencies are cached, add `--offline` to build without network access. The executable itself does not need Rust, but needs the platform's WebView runtime. Installers are not included yet.

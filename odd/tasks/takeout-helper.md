@@ -17,6 +17,7 @@ S11. "Ambas: biblioteca cronológica + referencias/enlaces; copias solo si no ha
 S12. "Fecha: JSON, EXIF/XMP, nombre, sistema. Incertidumbre: `date-unknown/`."
 S13. "Escritura EXIF/XMP solo en copias, opcional."
 S14. "Implementar la primera pantalla de Tauri 2 reutilizando el núcleo Rust: selección de carpetas por teclado, validación de acceso y espacio, y ejecución de plan sin escribir archivos."
+S15. "Conectar la cancelación de la GUI al escaneo del núcleo Rust, mostrar el progreso de análisis y probar con un fixture que se puede cancelar y volver a analizar sin escribir en el origen ni en el destino."
 
 ## Tasks
 - T1 | S1-S4 | inline | complete | Parser rejects `run` without `--copy` and validates required paths
@@ -35,7 +36,8 @@ S14. "Implementar la primera pantalla de Tauri 2 reutilizando el núcleo Rust: s
 - T3.export-date | S4–S6,S9,S11,S12 | inline | complete | Date fallbacks for new exports; prior destinations pinned; risk items 3, 4; evidence in L36–L37.
 - T3.write-date | S3–S6,S8,S11,S13 | inline | complete | Optional capture-date metadata on staged JPEGs; risk items 1 and 4; evidence L39–L40.
 - T4a | S2,S14 | inline | complete | Shared read-only desktop planning and directory checks; evidence L42.
-- T4b | S14 | inline | blocked | Native keyboard folder selection, destination write-access and free-space checks, runtime proof; requires Tauri 2 build prerequisites.
+- T4b | S14 | inline | complete | Native folder picker, read-only destination checks, plan and cancellable progress; risk items 3, 4, 5; evidence L44–L47.
+- T4c | S2,S15 | inline | in progress | Cancelable analysis and progress; risk items 3, 4 (shared scanner, worker lifecycle).
 
 ## Log
 L1. User request: implement the active Takeout Helper goal.
@@ -80,3 +82,8 @@ L39. RED: option unavailable on baseline. GREEN: 19 locked offline tests passed;
 L40. Independent suite passed: 19 candidate, 18 baseline; no blockers reported. Parent matched all nine candidate files, reran the focused CLI fixture, parsed EXIF and XMP independently, compared both manifest hashes to actual bytes, and recovered from a simulated publish/commit gap after changing the source sidecar. RDD off; rustfmt unavailable. Real cancellation, power loss, disk full and other operating systems untested.
 L41. “Implementar la primera pantalla de Tauri 2 reutilizando el núcleo Rust: selección de carpetas por teclado, validación de acceso y espacio, y ejecución de plan sin escribir archivos.” Linux has Rust 1.75, no cached Tauri 2, and no WebKitGTK 4.1/GTK 3 development packages. Continue with the reusable read-only core; defer the native integration and filesystem capacity probe.
 L42. RED: desktop fixture could not import a shared crate. GREEN: desktop folder fixture and all 19 prior checks passed offline. CLI differential matched stdout, stderr and exit for help, plan, run refusal, copy and verify vs ad4ad2a. No Tauri build, free-space or destination write-access proof; native work blocked by prerequisites.
+L43. “bien hazlo”; “ya”; “si, autorizo, una pregunta una ves que alguien descargue esta app, podra usarla sin  necesidad de instalar rust?” Rust 1.97.1 and WebKitGTK/GTK now available. Public crates.io downloads authorized without credentials. Keep desktop dependencies separate from the offline CLI; no installer publication.
+L44. RED: Node UI fixture could not load app.js before implementation. GREEN: desktop 1/1 Rust test, CLI 20/20 tests, Node UI fixture, and offline desktop build passed. Linux X11 nested-display keyboard smoke selected both folders and analyzed a synthetic five-byte JPEG: 1 media, 0 sidecars, 0 duplicates; destination remained empty and source unchanged. No screen-reader, Windows, macOS or installer proof. Independent verification pending.
+L45. Independent check reported no blockers; parent matched desktop source/assets and README to its snapshot and reran Node fixture. Parent native keyboard proof covers the explicit gap in the independent Node test. RDD off. Rollback boundary: desktop crate, desktop README section and two desktop ignore rules; no CLI source or lockfile change.
+L46. “Conectar la cancelación de la GUI al escaneo del núcleo Rust, mostrar el progreso de análisis y probar con un fixture que se puede cancelar y volver a analizar sin escribir en el origen ni en el destino.” Keep CLI report unchanged; no copy controls in this slice.
+L47. RED: desktop fixture could not resolve the scan progress or job controls before implementation. GREEN: desktop 1/1, CLI 20/20, frontend Node fixture. Native Linux keyboard smoke cancelled hashing a 128 MiB MP4, restarted to one-file plan, left the destination empty and retained source SHA-256. Differential plan/run/verify matched baseline stdout/stderr/exit. Independent verification pending.

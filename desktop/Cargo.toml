@@ -1,0 +1,18 @@
+[package]
+name = "takeout-helper-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+fs2 = "0.4"
+serde_json = "1"
+takeout-helper = { path = ".." }
+tauri = "2"
+tauri-plugin-dialog = { version = "2", default-features = false, features = ["gtk3"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
