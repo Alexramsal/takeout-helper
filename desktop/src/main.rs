@@ -153,11 +153,77 @@ async fn cancel_preview(jobs: tauri::State<'_, Jobs>) -> Result<(), ()> {
     Ok(())
 }
 
+fn export_with_confirmation(
+    input: &Path,
+    output: &Path,
+    layout: &str,
+    write_capture_date: bool,
+    confirm: impl FnOnce(&Path, &Path) -> bool,
+) -> Result<Value, String> {
+    use takeout_helper::{copy, verify};
+
+    let layout = match layout {
+        "chronological" => copy::Layout::Chronological,
+        "albums" => copy::Layout::Albums,
+        "both" => copy::Layout::Both,
+        _ => return Err("Unknown export layout".into()),
+    };
+    if !input.is_absolute() || !output.is_absolute() {
+        return Err("Choose two absolute folder paths".into());
+    }
+    let input = input.canonicalize().map_err(|error| format!("Source folder: {error}"))?;
+    let output = output.canonicalize().map_err(|error| format!("Destination folder: {error}"))?;
+    if !input.is_dir() || !output.is_dir() || input.starts_with(&output) || output.starts_with(&input) {
+        return Err("Choose two existing folders that do not overlap".into());
+    }
+    if !confirm(&input, &output) {
+        return Ok(Value::Null);
+    }
+    if input.canonicalize().ok().as_ref() != Some(&input)
+        || output.canonicalize().ok().as_ref() != Some(&output)
+    {
+        return Err("A folder changed. Analyze again before copying.".into());
+    }
+    let copied = copy::run(&input, &output, layout, write_capture_date)
+        .map_err(|error| format!("Export did not finish: {error}"))?;
+    let (checked, clean) = verify::run(&output)
+        .map_err(|error| format!("Export finished, but verification could not complete: {error}"))?;
+    if !clean {
+        return Err(format!("Export finished, but verification found issues: {} missing, {} changed, {} pending, {} unreadable.",
+            checked["missing"], checked["changed"], checked["pending"], checked["unreadable"]));
+    }
+    Ok(json!({"copied": copied["copied"], "reused": copied["reused"], "verified": checked["ok"]}))
+}
+
+#[tauri::command]
+async fn copy_and_verify(
+    window: tauri::WebviewWindow,
+    jobs: tauri::State<'_, Jobs>,
+    input: String,
+    output: String,
+    layout: String,
+    write_capture_date: bool,
+) -> Result<Value, String> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
+
+    let job = jobs.start()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _job = job;
+        export_with_confirmation(Path::new(&input), Path::new(&output), &layout, write_capture_date, |source, destination| {
+            let metadata = if write_capture_date { "Add missing capture dates to new JPEG copies" } else { "Preserve metadata as-is" };
+            let message = format!("Copy files without replacing existing media, then verify the destination library?\n\nSource: {}\nDestination: {}\nLayout: {layout}\nMetadata: {metadata}",
+                source.display(), destination.display());
+            window.dialog().message(message).title("Confirm export").parent(&window)
+                .buttons(MessageDialogButtons::YesNo).blocking_show_with_result() == MessageDialogResult::Yes
+        })
+    }).await.map_err(|error| format!("Cannot complete export: {error}"))?
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Jobs::default())
-        .invoke_handler(tauri::generate_handler![preview, cancel_preview])
+        .invoke_handler(tauri::generate_handler![preview, cancel_preview, copy_and_verify])
         .run(tauri::generate_context!())
         .expect("Cannot start Takeout Helper");
 }
@@ -170,6 +236,40 @@ mod tests {
     struct Fixture(PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn confirmed_export_preserves_originals_and_checks_hashes() {
+        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let root = Fixture(std::env::temp_dir().join(format!("takeout-export-{}-{stamp}", std::process::id())));
+        let input = root.0.join("source");
+        let output = root.0.join("destination");
+        fs::create_dir_all(input.join("Trip")).unwrap();
+        fs::create_dir(&output).unwrap();
+        let source = input.join("Trip/photo.jpg");
+        fs::write(&source, b"abc").unwrap();
+        let export = |confirmed| export_with_confirmation(&input, &output, "albums", false, |_, _| confirmed);
+        assert_eq!(export(false).unwrap(), Value::Null);
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        assert_eq!(fs::read(&source).unwrap(), b"abc");
+
+        fs::create_dir(output.join("Albums")).unwrap();
+        fs::create_dir(output.join("Albums/Trip")).unwrap();
+        let copy = output.join("Albums/Trip/photo.jpg");
+        fs::write(&copy, b"do not replace").unwrap();
+        assert!(export(true).is_err());
+        assert_eq!(fs::read(&copy).unwrap(), b"do not replace");
+        fs::remove_file(&copy).unwrap();
+        fs::write(output.join("takeout-report.json"), b"prior report").unwrap();
+        let result = export(true).unwrap();
+        assert_eq!(result["verified"], 1);
+        assert_eq!(result["copied"], 1);
+        assert_eq!(fs::read(&source).unwrap(), b"abc");
+        assert_eq!(fs::read(&copy).unwrap(), b"abc");
+        assert_eq!(fs::read(output.join("takeout-report.json")).unwrap(), b"prior report");
+        let (report, clean) = takeout_helper::verify::run(&output).unwrap();
+        assert!(clean);
+        assert_eq!(report["files"][0]["actual_sha256"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 
     #[test]
@@ -264,5 +364,85 @@ mod tests {
                 assert!(analyze(&input, &output, &job, |_| {}).unwrap_err().contains("not writable"));
             }
         }
+    }
+
+    fn fresh(tag: &str) -> (Fixture, PathBuf, PathBuf) {
+        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("probe-{tag}-{}-{stamp}", std::process::id()));
+        let input = root.join("source");
+        let output = root.join("destination");
+        fs::create_dir_all(&input).unwrap();
+        fs::create_dir(&output).unwrap();
+        (Fixture(root), input, output)
+    }
+
+    #[test]
+    fn probe_unknown_layout_rejected_before_dialog() {
+        let (_root, input, output) = fresh("layout");
+        fs::write(input.join("photo.jpg"), b"x").unwrap();
+        let mut asked = false;
+        let result = export_with_confirmation(&input, &output, "bogus", false, |_, _| { asked = true; true });
+        assert_eq!(result.unwrap_err(), "Unknown export layout");
+        assert!(!asked);
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn probe_relative_paths_rejected() {
+        let (_root, input, output) = fresh("relative");
+        let result = export_with_confirmation(&input, Path::new("relative/out"), "chronological", false, |_, _| true);
+        assert_eq!(result.unwrap_err(), "Choose two absolute folder paths");
+        let result = export_with_confirmation(Path::new("relative/in"), &output, "chronological", false, |_, _| true);
+        assert_eq!(result.unwrap_err(), "Choose two absolute folder paths");
+    }
+
+    #[test]
+    fn probe_overlap_and_missing_rejected() {
+        let (root, input, _output) = fresh("overlap");
+        let result = export_with_confirmation(&input, &input, "chronological", false, |_, _| true);
+        assert_eq!(result.unwrap_err(), "Choose two existing folders that do not overlap");
+        let nested = input.join("out");
+        fs::create_dir(&nested).unwrap();
+        let result = export_with_confirmation(&input, &nested, "chronological", false, |_, _| true);
+        assert!(result.unwrap_err().contains("overlap"));
+        let result = export_with_confirmation(&root.0.join("gone"), &input, "chronological", false, |_, _| true);
+        assert!(result.unwrap_err().starts_with("Source folder:"));
+        let result = export_with_confirmation(&input, &root.0.join("gone"), "chronological", false, |_, _| true);
+        assert!(result.unwrap_err().starts_with("Destination folder:"));
+    }
+
+    #[test]
+    fn probe_job_gate_rejects_second_and_releases_on_drop() {
+        let jobs = Jobs::default();
+        let job = jobs.start().unwrap();
+        match jobs.start() {
+            Err(error) => assert_eq!(error, "An analysis is already running"),
+            Ok(_) => panic!("second job must be rejected"),
+        }
+        drop(job);
+        assert!(jobs.start().is_ok());
+    }
+
+    #[test]
+    fn probe_declined_export_writes_nothing_and_source_intact() {
+        let (_root, input, output) = fresh("decline");
+        let bytes: &[u8] = b"original-bytes";
+        fs::write(input.join("photo.jpg"), bytes).unwrap();
+        assert_eq!(export_with_confirmation(&input, &output, "both", false, |_, _| false).unwrap(), Value::Null);
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        assert_eq!(fs::read(input.join("photo.jpg")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn probe_success_uses_core_copy_and_verify_same_hash() {
+        let (_root, input, output) = fresh("success");
+        fs::write(input.join("photo.jpg"), b"abc").unwrap();
+        let result = export_with_confirmation(&input, &output, "chronological", false, |_, _| true).unwrap();
+        assert_eq!(result["copied"], 1);
+        assert_eq!(result["verified"], 1);
+        let (report, clean) = takeout_helper::verify::run(&output).unwrap();
+        assert!(clean);
+        assert_eq!(report["files"][0]["actual_sha256"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(fs::read(input.join("photo.jpg")).unwrap(), b"abc");
     }
 }

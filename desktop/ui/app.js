@@ -10,16 +10,24 @@ let currentPlan;
 for (const id of ['layout', 'write-capture-date']) {
   get(id).addEventListener('change', () => {
     if (currentPlan) renderExportPreview(currentPlan);
+    updateControls();
   });
 }
 
 function updateControls() {
   for (const control of controls) control.disabled = busy;
   get('analyze').disabled = busy || !folders.source || !folders.destination;
+  get('layout').disabled = busy;
+  get('write-capture-date').disabled = busy;
+  get('copy-and-verify').disabled = busy || !currentPlan
+    || !(get('layout').value === 'albums' ? currentPlan.album_entries : currentPlan.media);
 }
 
 for (const kind of Object.keys(folders)) {
   get(kind).addEventListener('click', async () => {
+    if (busy) return;
+    busy = true;
+    updateControls();
     get('error').textContent = '';
     try {
       const folder = await dialog.open({ directory: true, multiple: false, title: `Choose ${kind} folder` });
@@ -29,9 +37,12 @@ for (const kind of Object.keys(folders)) {
       get('results').hidden = true;
       currentPlan = null;
       get('status').textContent = `${kind === 'source' ? 'Source' : 'Destination'} folder selected.`;
-      updateControls();
     } catch (error) {
       get('error').textContent = String(error);
+    } finally {
+      busy = false;
+      updateControls();
+      get(kind).focus();
     }
   });
 }
@@ -106,6 +117,29 @@ get('planner').addEventListener('submit', async event => {
     get('cancel').disabled = true;
     updateControls();
     get('analyze').focus();
+  }
+});
+
+get('copy-and-verify').addEventListener('click', async () => {
+  if (get('copy-and-verify').disabled) return;
+  busy = true;
+  updateControls();
+  get('error').textContent = '';
+  get('status').textContent = 'Confirm the export to start copying and verification.';
+  try {
+    const result = await core.invoke('copy_and_verify', {
+      input: folders.source, output: folders.destination, layout: get('layout').value,
+      writeCaptureDate: get('write-capture-date').checked,
+    });
+    get('status').textContent = result === null ? 'Export declined. No files were written.'
+      : `Copied: ${result.copied}. Reused: ${result.reused}. Library entries verified: ${result.verified}.`;
+  } catch (error) {
+    get('status').textContent = '';
+    get('error').textContent = String(error);
+  } finally {
+    busy = false;
+    updateControls();
+    get('copy-and-verify').focus();
   }
 });
 

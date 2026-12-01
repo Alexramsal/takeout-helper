@@ -21,6 +21,8 @@ S15. "Conectar la cancelación de la GUI al escaneo del núcleo Rust, mostrar el
 
 S16. "Plan: vista anual/mensual; elegir salida, metadata, copia." This unit covers the read-only annual/monthly preview; export controls follow separately.
 
+S17. “Conectar «Copiar y verificar» al núcleo Rust con confirmación explícita. Probar con un fixture que rechazar la confirmación no escribe nada y que aceptarla copia sin sobrescribir, conserva los originales y verifica los hashes.”
+
 ## Tasks
 - T1 | S1-S4 | inline | complete | Parser rejects `run` without `--copy` and validates required paths
 - T2a | S2,S5,S7,S8 | inline | complete | `1385d71`: read-only media inventory, sidecar filenames, SHA-256, JSON stdout
@@ -42,6 +44,7 @@ S16. "Plan: vista anual/mensual; elegir salida, metadata, copia." This unit cove
 - T4c | S2,S15 | inline | complete (`a7821f4`) | Cancelable analysis and progress; evidence L47–L48.
 - T4.timeline | S2,S16 | inline | complete | Read-only annual/monthly view; evidence L49.
 - T4.options | S2,S16 | inline | complete | Read-only layout and JPEG metadata options; evidence L51.
+- T4.copy | S17 | inline | complete | Evidence L53; Risk items 2 and 4: consent before filesystem writes, shared job gate.
 
 ## Log
 L1. User request: implement the active Takeout Helper goal.
@@ -95,3 +98,5 @@ L48. Independent cancellation check reported no blockers; parent native smoke su
 L49. RED: Node did not render month rows. GREEN: desktop 2/2 (including no writes and grouping of duplicates and undated entries), CLI 20/20, and Node preview/cancellation/error fixtures. No shared scanner or CLI changes. Real screen-reader and cross-platform checks remain open. No copy action exposed.
 L50. Linux desktop binary built with locked offline dependencies. Existing X11 keyboard smoke did not reach the summary in this run; native timeline interaction and assistive-technology proof remain unverified.
 L51. “Añadir al plan los controles de diseño de salida y metadatos. Probar con un fixture que cambiar esas opciones actualiza la vista previa sin escribir en origen ni destino.” RED: missing layout summary. GREEN: desktop 3/3, CLI 20/20, Node fixture updates the three layouts, space warning and date policy without extra IPC. Rust fixture preserves source bytes and leaves destination empty. Linux build offline; controls not exercised with native keyboard or screen reader. No change to CLI/core or copy behavior.
+L52. “Conectar «Copiar y verificar» al núcleo Rust con confirmación explícita. Probar con un fixture que rechazar la confirmación no escribe nada y que aceptarla copia sin sobrescribir, conserva los originales y verifica los hashes.”
+L53. RED: export_with_confirmation missing. GREEN: desktop 10/10 including six independent probes, CLI 20/20, Node UI IPC fixture. Native Linux dialog No kept destination empty; Yes produced a copy, manifest, and JSON report, with original intact and CLI verify ok: 1 (SHA-256 of abc). Independent verification found no blockers; no race-proof guarantee. RDD off. Rollback boundary: desktop export command, CTA, fixtures and README export paragraph; CLI/core unchanged.

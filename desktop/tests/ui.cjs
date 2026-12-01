@@ -18,11 +18,21 @@ let calls = 0;
 let reject = false;
 let finish;
 let cancelCalls = 0;
+let exportCalls = 0;
 const controls = [{}, {}, {}];
 const context = {
   document: { getElementById: element, createElement: node, querySelectorAll: () => controls },
   window: { __TAURI__: { dialog: { open: async () => dialogs.shift() }, core: { Channel: class {}, invoke: async (name, args) => {
     if (name === 'cancel_preview') { cancelCalls++; finish(null); return; }
+    if (name === 'copy_and_verify') {
+      assert.equal(args.input, '/fixture/source');
+      assert.equal(args.output, '/fixture/destination');
+      assert.equal(args.layout, 'both');
+      assert.equal(args.writeCaptureDate, true);
+      exportCalls++;
+      if (exportCalls === 3) throw 'Export finished, but verification found issues';
+      return exportCalls === 1 ? null : { copied: 2, reused: 0, verified: 4 };
+    }
     assert.equal(name, 'preview');
     assert.equal(args.input, '/fixture/source');
     assert.equal(args.output, '/fixture/destination');
@@ -75,6 +85,19 @@ const context = {
   element('write-capture-date').checked = true;
   element('write-capture-date').change();
   assert.match(element('metadata-preview').textContent, /new JPEG copies only/);
+  assert.equal(exportCalls, 0);
+  const exportButton = element('copy-and-verify');
+  const exporting = exportButton.click();
+  assert.equal(exportButton.disabled, true);
+  await exportButton.click();
+  await exporting;
+  assert.equal(exportCalls, 1);
+  assert.match(element('status').textContent, /declined.*No files were written/);
+  await exportButton.click();
+  assert.match(element('status').textContent, /Copied: 2.*verified: 4/);
+  await exportButton.click();
+  assert.match(element('error').textContent, /verification found issues/);
+  assert.equal(element('status').textContent, '');
   element('write-capture-date').checked = false;
   element('write-capture-date').change();
   assert.match(element('metadata-preview').textContent, /Preserve/);
@@ -84,5 +107,5 @@ const context = {
   assert.equal(element('results').hidden, true);
   assert.match(element('error').textContent, /not writable/);
   assert.equal(element('analyze').disabled, false);
-  console.log('Folder selection, cancellation, layout and metadata previews, space warnings and error recovery passed');
+  console.log('Folder selection, cancellation, layout and metadata previews, space warnings, export confirmation and verification errors passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });
