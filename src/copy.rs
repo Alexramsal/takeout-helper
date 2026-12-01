@@ -7,7 +7,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub fn run(input: &Path, output: &Path) -> io::Result<Value> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Layout {
+    Chronological,
+    Albums,
+}
+
+pub fn run(input: &Path, output: &Path, layout: Layout) -> io::Result<Value> {
     let input = input.canonicalize()?;
     let output = resolve_output(output)?;
     if output.starts_with(&input) || input.starts_with(&output) {
@@ -19,11 +25,22 @@ pub fn run(input: &Path, output: &Path) -> io::Result<Value> {
     let mut db = None;
     let mut copied = 0;
     let mut reused = 0;
+    let mut skipped_without_album = 0;
     for item in files {
+        let destination = match layout {
+            Layout::Chronological => item["proposed_destination"].as_str().expect("inventory destination"),
+            Layout::Albums => match item["proposed_album_destination"].as_str() {
+                Some(destination) => destination,
+                None => {
+                    skipped_without_album += 1;
+                    continue;
+                }
+            },
+        };
         let entry = manifest::Entry {
             source_root,
             source_path: item["path"].as_str().expect("inventory path"),
-            destination: item["proposed_destination"].as_str().expect("inventory destination"),
+            destination,
             sha256: item["sha256"].as_str().expect("inventory hash"),
         };
         let source = join_relative(&input, entry.source_path)?;
@@ -54,6 +71,14 @@ pub fn run(input: &Path, output: &Path) -> io::Result<Value> {
                 "{}: {error} ({copied} earlier copies published, {reused} reused)", destination.display()
             ))),
         }
+    }
+    if layout == Layout::Albums {
+        if db.is_none() {
+            fs::create_dir_all(&output)?;
+            manifest::open(&output)?;
+        }
+        report["layout"] = json!("albums");
+        report["skipped_without_album"] = json!(skipped_without_album);
     }
     report["copied"] = json!(copied);
     report["reused"] = json!(reused);

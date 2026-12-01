@@ -407,3 +407,73 @@ fn run_persists_each_report_without_replacing_existing_reports() {
     assert_eq!(fs::read(input.join("a.jpg")).unwrap(), b"original");
     assert_eq!(fs::read_dir(&output).unwrap().count(), 5);
 }
+
+#[test]
+fn run_album_layout_reuses_planned_paths_and_resumes_without_overwriting() {
+    let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let fixture = Fixture(std::env::temp_dir().join(format!("takeout-album-copy-{}-{id}", std::process::id())));
+    let input = fixture.0.join("Takeout");
+    let output = fixture.0.join("Fotos");
+    let album = input.join("Google Photos/Vacaciones");
+    let year = input.join("Google Photos/Photos from 2020");
+    let destination = output.join("Albums/Vacaciones");
+    for folder in [&album, &year, &destination] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(album.join("a.jpg"), b"first").unwrap();
+    fs::write(album.join("b.jpg"), b"second").unwrap();
+    fs::write(year.join("loose.jpg"), b"no album").unwrap();
+    fs::write(destination.join("b.jpg"), b"existing").unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
+            .args(args).arg("--output").arg(&output).output().unwrap()
+    };
+    let run = || invoke(&["run", "--copy", "--layout", "albums", "--input", input.to_str().unwrap()]);
+    let rejected = run();
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("already exists"));
+    assert_eq!(fs::read(destination.join("b.jpg")).unwrap(), b"existing");
+    assert_eq!(fs::read(destination.join("a.jpg")).unwrap(), b"first");
+    let modified = fs::metadata(destination.join("a.jpg")).unwrap().modified().unwrap();
+    assert!(!output.join("takeout-report.json").exists());
+    fs::remove_file(destination.join("b.jpg")).unwrap();
+
+    let resumed = run();
+    assert!(resumed.status.success(), "{}", String::from_utf8_lossy(&resumed.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&resumed.stdout).unwrap();
+    assert_eq!(report["layout"], "albums");
+    assert_eq!(report["copied"], 1);
+    assert_eq!(report["reused"], 1);
+    assert_eq!(report["skipped_without_album"], 1);
+    assert_eq!(fs::read(destination.join("b.jpg")).unwrap(), b"second");
+    assert_eq!(fs::metadata(destination.join("a.jpg")).unwrap().modified().unwrap(), modified);
+    assert!(!output.join("date-unknown").exists());
+    let verified = invoke(&["verify"]);
+    assert!(verified.status.success());
+    let verified: serde_json::Value = serde_json::from_slice(&verified.stdout).unwrap();
+    assert_eq!(verified["ok"], 2);
+    assert_eq!(verified["files"][0]["destination"], "Albums/Vacaciones/a.jpg");
+    assert_eq!(verified["files"][1]["destination"], "Albums/Vacaciones/b.jpg");
+    assert_eq!(fs::read(album.join("a.jpg")).unwrap(), b"first");
+    assert_eq!(fs::read(album.join("b.jpg")).unwrap(), b"second");
+    assert_eq!(fs::read(year.join("loose.jpg")).unwrap(), b"no album");
+}
+
+#[test]
+fn layout_option_does_not_change_other_commands_or_grant_copy_consent() {
+    let binary = env!("CARGO_BIN_EXE_takeout-helper");
+    for (command, expected) in [
+        ("plan", "Unknown option: --layout"),
+        ("verify", "Unknown option: --layout"),
+        ("run", "Refusing to run without --copy"),
+    ] {
+        let result = Command::new(binary)
+            .args([command, "--layout", "albums"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).starts_with(expected));
+    }
+}

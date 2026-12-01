@@ -5,20 +5,29 @@ mod verify;
 
 use std::{env, io, path::PathBuf, process::ExitCode};
 
-const USAGE: &str = "Usage:\n  takeout-helper plan --input <Takeout> --output <Fotos>\n  takeout-helper run --copy --input <Takeout> --output <Fotos>\n  takeout-helper verify --output <Fotos>\n\nSafety:\n  plan writes its JSON report to stdout and never changes files.\n  run requires --copy and will never move or overwrite source files.";
+const USAGE: &str = "Usage:\n  takeout-helper plan --input <Takeout> --output <Fotos>\n  takeout-helper run --copy --input <Takeout> --output <Fotos> [--layout chronological|albums]\n  takeout-helper verify --output <Fotos>\n\nSafety:\n  plan writes its JSON report to stdout and never changes files.\n  run requires --copy and will never move or overwrite source files.";
 
 #[derive(Debug, PartialEq, Eq)]
-enum Command { Plan { input: PathBuf, output: PathBuf }, Run { input: PathBuf, output: PathBuf }, Verify { output: PathBuf }, Help }
+enum Command { Plan { input: PathBuf, output: PathBuf }, Run { input: PathBuf, output: PathBuf, layout: copy::Layout }, Verify { output: PathBuf }, Help }
 
 fn required_path(value: Option<String>, flag: &str) -> Result<PathBuf, String> { value.map(PathBuf::from).ok_or_else(|| format!("Missing required {flag}.\n\n{USAGE}")) }
 fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
     let mut args = args.into_iter(); let Some(command) = args.next() else { return Ok(Command::Help) };
     if matches!(command.as_str(), "help" | "--help" | "-h") { return Ok(Command::Help) }
     let (mut input, mut output, mut copy) = (None, None, false);
-    while let Some(flag) = args.next() { match flag.as_str() { "--input" => input = args.next(), "--output" => output = args.next(), "--copy" => copy = true, _ => return Err(format!("Unknown option: {flag}\n\n{USAGE}")) } }
+    let mut layout = copy::Layout::Chronological;
+    while let Some(flag) = args.next() { match flag.as_str() { "--input" => input = args.next(), "--output" => output = args.next(), "--copy" => copy = true,
+        "--layout" if command == "run" => {
+            layout = match args.next().as_deref() {
+                Some("chronological") => copy::Layout::Chronological,
+                Some("albums") => copy::Layout::Albums,
+                _ => return Err(format!("Expected chronological or albums after --layout.\n\n{USAGE}")),
+            };
+        }
+        _ => return Err(format!("Unknown option: {flag}\n\n{USAGE}")) } }
     match command.as_str() {
         "plan" => Ok(Command::Plan { input: required_path(input, "--input")?, output: required_path(output, "--output")? }),
-        "run" if copy => Ok(Command::Run { input: required_path(input, "--input")?, output: required_path(output, "--output")? }),
+        "run" if copy => Ok(Command::Run { input: required_path(input, "--input")?, output: required_path(output, "--output")?, layout }),
         "run" => Err(format!("Refusing to run without --copy. No files were changed.\n\n{USAGE}")),
         "verify" => Ok(Command::Verify { output: required_path(output, "--output")? }),
         _ => Err(format!("Unknown command: {command}\n\n{USAGE}")),
@@ -37,8 +46,8 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Ok(Command::Run { input, output }) => {
-            match copy::run(&input, &output)
+        Ok(Command::Run { input, output, layout }) => {
+            match copy::run(&input, &output, layout)
                 .and_then(|report| plan::write_report(io::stdout().lock(), &report))
             {
                 Ok(()) => ExitCode::SUCCESS,
@@ -92,7 +101,7 @@ mod tests {
     fn run_accepts_explicit_copy() {
         assert_eq!(
             parse_args(["run", "--copy", "--input", "Takeout", "--output", "Fotos"].map(String::from)),
-            Ok(Command::Run { input: "Takeout".into(), output: "Fotos".into() })
+            Ok(Command::Run { input: "Takeout".into(), output: "Fotos".into(), layout: copy::Layout::Chronological })
         );
     }
 }

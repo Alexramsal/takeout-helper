@@ -30,6 +30,14 @@ This scans again and copies media to the chronological paths. Input and output d
 
 The command stops on the first error; previously published copies remain. Successful runs write the same JSON to stdout and to `takeout-report.json` in the output folder. If that path already exists, the report uses the first available numbered name (`takeout-report-2.json`, `takeout-report-3.json`, etc.). No existing report is replaced. If saving the report fails, verified copies remain and the command exits with an error; rerun to reuse them. Sidecars remain in the source; embedded metadata is not edited. Run the same command with the same input and output to resume. `takeout-manifest.sqlite` records the source path, destination, expected SHA-256 and verification state for each copy. Matching registered files are rehashed and reused; unexpected or changed destination files are rejected. The JSON summary distinguishes `copied` and `reused`. An abrupt termination can leave a hidden `.takeout-*.partial` file; it is not reused.
 
+## Export albums
+
+```bash
+cargo run -- run --copy --layout albums --input Takeout --output Fotos
+```
+
+The default is `--layout chronological`. Album mode copies to the `proposed_album_destination` paths shown by `plan`. Files without an album are left in the source and counted as `skipped_without_album` in the report. Repeat the command with the same layout to resume. Album copies use the same SQLite integrity checks and no-replace rules as chronological copies.
+
 ## Verify an existing library
 
 ```bash
