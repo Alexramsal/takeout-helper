@@ -701,3 +701,84 @@ fn run_dates_new_copies_but_keeps_existing_manifest_paths() {
         fs::remove_file(&new).unwrap();
     }
 }
+
+#[test]
+fn optional_capture_date_edits_only_jpeg_copies_and_verifies_final_bytes() {
+    use sha2::{Digest, Sha256};
+
+    let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let fixture = Fixture(std::env::temp_dir().join(format!("takeout-write-date-{}-{id}", std::process::id())));
+    let input = fixture.0.join("Takeout");
+    fs::create_dir_all(input.join("Trip")).unwrap();
+    let jpeg = b"\xff\xd8\xff\xe0\0\x07JFIF\0\xff\xd9";
+    let existing = b"\xff\xd8\xff\xe1\0\x0cExif\0\0keep\xff\xd9";
+    let files: [(&str, &[u8]); 4] = [("a.jpg", jpeg), ("b.jpg", existing), ("c.png", b"png"), ("duplicate.jpg", jpeg)];
+    for (name, bytes) in files {
+        fs::write(input.join("Trip").join(name), bytes).unwrap();
+        fs::write(input.join("Trip").join(format!("{name}.json")), br#"{"photoTakenTime":{"timestamp":"1577881800"}}"#).unwrap();
+    }
+    let cli = |args: &[&str], output: &std::path::Path| Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
+        .args(args).arg("--output").arg(output).output().unwrap();
+    let copy = |output: &std::path::Path, layout: &str, edit: bool| {
+        let mut args = vec!["run", "--copy", "--layout", layout, "--input", input.to_str().unwrap()];
+        if edit { args.push("--write-capture-date"); }
+        cli(&args, output)
+    };
+    let invalid = fixture.0.join("invalid");
+    let input_arg = input.to_str().unwrap();
+    for args in [vec!["plan", "--input", input_arg, "--write-capture-date"],
+                 vec!["run", "--input", input_arg, "--write-capture-date"],
+                 vec!["verify", "--write-capture-date"]] {
+        assert_eq!(cli(&args, &invalid).status.code(), Some(2));
+        assert!(!invalid.exists());
+    }
+    let plain = fixture.0.join("plain");
+    assert!(copy(&plain, "albums", false).status.success());
+    assert_eq!(fs::read(plain.join("Albums/Trip/a.jpg")).unwrap(), jpeg);
+    assert!(copy(&plain, "albums", true).status.success());
+    assert_eq!(fs::read(plain.join("Albums/Trip/a.jpg")).unwrap(), jpeg);
+    for layout in ["albums", "chronological", "both"] {
+        let output = fixture.0.join(layout);
+        let result = copy(&output, layout, true);
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let path = |name| if layout == "chronological" {
+            output.join(format!("2020/01/2020-01-01_12-30-00_{name}"))
+        } else { output.join(format!("Albums/Trip/{name}")) };
+        let published = fs::read(path("a.jpg")).unwrap();
+        assert!(published.windows(27).any(|s| s == b"2020:01:01 12:30:00\0+00:00\0"));
+        assert!(published.windows(20).any(|s| s == b"2020-01-01T12:30:00Z"));
+        let preserved = fs::read(path("b.jpg")).unwrap();
+        assert_eq!(preserved.windows(6).filter(|s| *s == b"Exif\0\0").count(), 1);
+        assert!(preserved.windows(10).any(|s| s == b"Exif\0\0keep"));
+        assert_eq!(fs::read(path("c.png")).unwrap(), b"png");
+        let verified = cli(&["verify"], &output);
+        assert!(verified.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&verified.stdout).unwrap();
+        let hash = format!("{:x}", Sha256::digest(&published));
+        let rel = path("a.jpg").strip_prefix(&output).unwrap().to_string_lossy().replace('\\', "/");
+        let row = report["files"].as_array().unwrap().iter().find(|r| r["destination"] == rel).unwrap();
+        assert_eq!(row["expected_sha256"], hash);
+        assert_eq!(row["actual_sha256"], hash);
+        assert!(copy(&output, layout, false).status.success());
+        assert_eq!(fs::read(path("a.jpg")).unwrap(), published);
+        if layout == "chronological" {
+            // Simulate recovery of a missing publication using the recorded edit, not current JSON.
+            let sidecar = input.join("Trip/a.jpg.json");
+            let original_json = fs::read(&sidecar).unwrap();
+            fs::write(&sidecar, br#"{"photoTakenTime":{"timestamp":"946684800"}}"#).unwrap();
+            fs::remove_file(path("a.jpg")).unwrap();
+            assert!(copy(&output, layout, false).status.success());
+            assert_eq!(fs::read(path("a.jpg")).unwrap(), published);
+            fs::write(sidecar, original_json).unwrap();
+        }
+        fs::write(path("a.jpg"), jpeg).unwrap();
+        assert_eq!(cli(&["verify"], &output).status.code(), Some(1));
+        assert_eq!(copy(&output, layout, true).status.code(), Some(2));
+        assert_eq!(fs::read(path("a.jpg")).unwrap(), jpeg);
+    }
+    for (name, bytes) in files {
+        assert_eq!(fs::read(input.join("Trip").join(name)).unwrap(), bytes);
+        assert_eq!(fs::read(input.join("Trip").join(format!("{name}.json"))).unwrap(),
+            br#"{"photoTakenTime":{"timestamp":"1577881800"}}"#);
+    }
+}

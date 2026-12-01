@@ -4,8 +4,9 @@ use std::{fs, io, path::Path};
 
 pub fn run(output: &Path) -> io::Result<(Value, bool)> {
     let output = output.canonicalize()?;
-    let db = manifest::open_read_only(&output)?;
-    let mut query = db.prepare("SELECT destination, sha256, verified FROM copies ORDER BY destination")
+    let (db, version) = manifest::open_read_only(&output)?;
+    let hash = if version == 1 { "sha256" } else { "COALESCE(output_sha256, sha256)" };
+    let mut query = db.prepare(&format!("SELECT destination, {hash}, verified FROM copies ORDER BY destination"))
         .map_err(manifest::db_error)?;
     let rows = query.query_map([], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?))

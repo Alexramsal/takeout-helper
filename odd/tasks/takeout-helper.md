@@ -15,6 +15,7 @@ S9. "Cronológica: YYYY/MM."
 S10. "Álbumes: Albums/<nombre>/."
 S11. "Ambas: biblioteca cronológica + referencias/enlaces; copias solo si no hay opción segura."
 S12. "Fecha: JSON, EXIF/XMP, nombre, sistema. Incertidumbre: `date-unknown/`."
+S13. "Escritura EXIF/XMP solo en copias, opcional."
 
 ## Tasks
 - T1 | S1-S4 | inline | complete | Parser rejects `run` without `--copy` and validates required paths
@@ -31,6 +32,7 @@ S12. "Fecha: JSON, EXIF/XMP, nombre, sistema. Incertidumbre: `date-unknown/`."
 - T3 | S3–S6,S8–S11 | inline | complete | Combined export and album memberships; risk items 3, 4; evidence in L30–L31.
 - T3.date | S2,S7,S12 | inline | complete | Read-only capture-date fallback preview; risk item 3; evidence in L33–L34.
 - T3.export-date | S4–S6,S9,S11,S12 | inline | complete | Date fallbacks for new exports; prior destinations pinned; risk items 3, 4; evidence in L36–L37.
+- T3.write-date | S3–S6,S8,S11,S13 | inline | complete | Optional capture-date metadata on staged JPEGs; risk items 1 and 4; evidence L39–L40.
 - T4 | GUI | inline | pending | Tauri UI after core proof
 
 ## Log
@@ -71,3 +73,6 @@ L34. Independent verification reported no blockers for S2, S7 and S12. Parent ma
 L35. “Hacer que `run --copy` use la misma prioridad de fechas que `plan` para nuevas copias, conservando las rutas ya registradas en SQLite. Probar que una biblioteca existente se reanuda sin duplicar ni sobrescribir archivos.”
 L36. RED: new filename-dated export was missing at the expected chronological path. GREEN: 18 locked offline tests passed. Parent separately created chronological and combined libraries with baseline caad731 and resumed with the candidate; reused registered paths, copied one new dated entry, kept old inode, hash and mtime, and verified the library. Existing plan/verify stdout, stderr and exit unchanged. Independent check pending; rustfmt unavailable.
 L37. Independent verification found no blockers for T3.export-date. Parent confirmed all seven files matched the isolated candidate and reran the new CLI fixture (1 passed). RDD off. Actual cancellation, power loss, disk full and other operating systems were not exercised.
+L38. “Implementar la escritura opcional de la fecha de captura en EXIF/XMP sobre copias JPEG temporales, sin reemplazar metadatos existentes. Probar con fixtures que los originales quedan intactos y que `verify` comprueba el SHA-256 de las copias publicadas.”
+L39. RED: option unavailable on baseline. GREEN: 19 locked offline tests passed; all layouts, plain copy retained, original files and sidecars unchanged, published SHA-256 verified, tampering rejected, and missing edited copy reproduced after sidecar changed. Baseline differential: plan, default copy/resume, verify outputs identical; v1 verify did not change database bytes. Independent verification pending.
+L40. Independent suite passed: 19 candidate, 18 baseline; no blockers reported. Parent matched all nine candidate files, reran the focused CLI fixture, parsed EXIF and XMP independently, compared both manifest hashes to actual bytes, and recovered from a simulated publish/commit gap after changing the source sidecar. RDD off; rustfmt unavailable. Real cancellation, power loss, disk full and other operating systems untested.

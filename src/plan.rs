@@ -193,7 +193,7 @@ pub(crate) fn chronological_destination(filename: &str, timestamp: Option<i64>) 
 
 // Gregorian conversion in 400-year cycles, with March as the first month:
 // https://howardhinnant.github.io/date_algorithms.html#civil_from_days
-fn civil_date(days_since_epoch: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_date(days_since_epoch: i64) -> (i64, i64, i64) {
     let days = days_since_epoch + 719_468;
     let era = days.div_euclid(146_097);
     let day_of_era = days.rem_euclid(146_097);

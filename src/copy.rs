@@ -1,9 +1,9 @@
-use crate::{manifest, plan};
+use crate::{manifest, metadata, plan};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Read, Seek, Write},
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -15,7 +15,7 @@ pub enum Layout {
     Both,
 }
 
-pub fn run(input: &Path, output: &Path, layout: Layout) -> io::Result<Value> {
+pub fn run(input: &Path, output: &Path, layout: Layout, write_date: bool) -> io::Result<Value> {
     let input = input.canonicalize()?;
     let output = resolve_output(output)?;
     if output.starts_with(&input) || input.starts_with(&output) {
@@ -33,7 +33,7 @@ pub fn run(input: &Path, output: &Path, layout: Layout) -> io::Result<Value> {
         Vec::new()
     };
     if layout == Layout::Both {
-        run_combined(&input, &output, source_root, &mut report, db, &registered)?;
+        run_combined(&input, &output, source_root, &mut report, db, &registered, write_date)?;
         return save_report(&output, report);
     }
     let files = report["files"].as_array_mut().expect("inventory contains files");
@@ -73,11 +73,11 @@ pub fn run(input: &Path, output: &Path, layout: Layout) -> io::Result<Value> {
         };
         let source = join_relative(&input, entry.source_path)?;
         let destination = join_relative(&output, entry.destination)?;
-        let result = publish_entry(&output, &mut db, &entry, &destination, None, || {
-            copy_verified(&source, &destination, entry.sha256)
+        let result = publish_entry(&output, &mut db, &entry, &destination, Publication::Copy {
+            source: &source, date: requested_date(item, write_date),
         });
         match result {
-            Ok(created) => {
+            Ok((created, _)) => {
                 if created {
                     copied += 1;
                 } else {
@@ -105,7 +105,7 @@ pub fn run(input: &Path, output: &Path, layout: Layout) -> io::Result<Value> {
     save_report(&output, report)
 }
 
-fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Value, mut db: Option<rusqlite::Connection>, registered: &[manifest::RegisteredCopy]) -> io::Result<()> {
+fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Value, mut db: Option<rusqlite::Connection>, registered: &[manifest::RegisteredCopy], write_date: bool) -> io::Result<()> {
     let files = report["files"].as_array_mut().expect("inventory contains files");
     let mut representatives = HashMap::new();
     for (index, item) in files.iter().enumerate() {
@@ -132,8 +132,8 @@ fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Val
         let item = &files[index];
         let hash = item["sha256"].as_str().expect("inventory hash");
         let chosen = representatives[hash];
-        let chronological = if let Some(path) = published.get(&chosen) {
-            String::clone(path)
+        let (chronological, output_hash) = if let Some(pair) = published.get(&chosen) {
+            <(String, Option<String>)>::clone(pair)
         } else {
             let representative = &files[chosen];
             let registered = pinned.get(hash);
@@ -146,22 +146,24 @@ fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Val
                 canonical.source_path = &row.source;
             }
             // Publish the representative before any link, even when it sorts after an album member.
-            if publish_entry(output, &mut db, &canonical, &copy, None, || {
-                copy_verified(&source, &copy, hash)
-            })? {
+            let (created, output_hash) = publish_entry(output, &mut db, &canonical, &copy, Publication::Copy {
+                source: &source, date: requested_date(representative, write_date),
+            })?;
+            if created {
                 copied += 1;
             } else {
                 reused += 1;
             }
-            published.insert(chosen, path.clone());
-            path
+            let pair = (path, output_hash);
+            published.insert(chosen, pair.clone());
+            pair
         };
         let copy = join_relative(output, &chronological)?;
         if let Some(album) = item["proposed_album_destination"].as_str() {
             let destination = join_relative(output, album)?;
-            if publish_entry(output, &mut db, &combined_entry(source_root, item, album, hash), &destination, Some(&chronological), || {
-                fs::hard_link(&copy, &destination)
-            })? {
+            if publish_entry(output, &mut db, &combined_entry(source_root, item, album, hash), &destination, Publication::Link {
+                source: &copy, target: &chronological, sha256: output_hash.as_deref(),
+            })?.0 {
                 linked += 1;
             } else {
                 reused_album_entries += 1;
@@ -214,31 +216,84 @@ fn combined_entry<'a>(source_root: &'a str, item: &'a Value, destination: &'a st
     }
 }
 
+fn requested_date(item: &Value, enabled: bool) -> Option<i64> {
+    let extension = item["path"].as_str()?.rsplit_once('.')?.1;
+    if enabled && (extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg")) {
+        item["capture_timestamp"].as_i64()
+    } else {
+        None
+    }
+}
+
+enum Publication<'a> {
+    Copy { source: &'a Path, date: Option<i64> },
+    Link { source: &'a Path, target: &'a str, sha256: Option<&'a str> },
+}
+
 fn publish_entry(
     output: &Path,
     db: &mut Option<rusqlite::Connection>,
     entry: &manifest::Entry<'_>,
     destination: &Path,
-    reference: Option<&str>,
-    publish: impl FnOnce() -> io::Result<()>,
-) -> io::Result<bool> {
+    publication: Publication<'_>,
+) -> io::Result<(bool, Option<String>)> {
     let parent = destination.parent().expect("destination has parent");
     ensure_destination_directory(output, parent)?;
     if db.is_none() {
         *db = Some(manifest::open(output)?);
     }
     let db = db.as_mut().expect("manifest opened");
-    entry.reserve(db, reference, || Ok(destination_metadata(destination)?.is_some()))?;
-    entry.finish(db, || match destination_metadata(destination)? {
+    let reference = match publication {
+        Publication::Link { target, .. } => Some(target),
+        Publication::Copy { .. } => None,
+    };
+    let mut staged = None;
+    let output_hash = entry.reserve(db, reference, || Ok(destination_metadata(destination)?.is_some()), || {
+        match publication {
+            Publication::Copy { source, date: Some(date) } => {
+                let (copy, edited) = stage_copy(source, parent, entry.sha256, Some(date))?;
+                let hash = edited.then(|| -> io::Result<_> {
+                    Ok(manifest::OutputHash { sha256: plan::hash_file(&copy.0)?.0, capture_date: Some(date) })
+                }).transpose()?;
+                staged = Some(copy);
+                Ok(hash)
+            }
+            Publication::Link { sha256: Some(hash), .. } => {
+                Ok(Some(manifest::OutputHash { sha256: hash.to_owned(), capture_date: None }))
+            }
+            _ => Ok(None),
+        }
+    })?;
+    let expected = output_hash.as_ref().map_or(entry.sha256, |hash| hash.sha256.as_str());
+    let created = entry.finish(db, || match destination_metadata(destination)? {
         None => {
-            publish()?;
+            match publication {
+                Publication::Link { source, .. } => {
+                    if plan::hash_file(source)?.0 != expected {
+                        return Err(io::Error::other("Album target SHA-256 does not match the manifest"));
+                    }
+                    fs::hard_link(source, destination)?;
+                }
+                Publication::Copy { source, .. } => {
+                    let date = output_hash.as_ref().and_then(|hash| hash.capture_date);
+                    let copy = match staged {
+                        Some(copy) => copy,
+                        None => stage_copy(source, parent, entry.sha256, date)?.0,
+                    };
+                    if output_hash.is_some() && plan::hash_file(&copy.0)?.0 != expected {
+                        return Err(io::Error::other("Staged copy SHA-256 does not match the manifest"));
+                    }
+                    fs::hard_link(&copy.0, destination)?;
+                }
+            }
             Ok(true)
         }
         Some(metadata) if metadata.file_type().is_file()
-            && plan::hash_file(destination)?.0 == entry.sha256 => Ok(false),
+            && plan::hash_file(destination)?.0 == expected => Ok(false),
         Some(_) => Err(io::Error::new(io::ErrorKind::AlreadyExists,
             "Destination already exists but does not match the manifest SHA-256")),
-    })
+    })?;
+    Ok((created, output_hash.map(|hash| hash.sha256)))
 }
 
 fn save_report(output: &Path, report: Value) -> io::Result<Value> {
@@ -344,23 +399,26 @@ fn destination_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
     }
 }
 
-fn copy_verified(source: &Path, destination: &Path, expected_hash: &str) -> io::Result<()> {
-    match fs::symlink_metadata(destination) {
-        Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Destination already exists")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    let parent = destination.parent().expect("destination has parent");
+fn stage_copy(source: &Path, parent: &Path, expected_hash: &str, date: Option<i64>) -> io::Result<(StagedCopy, bool)> {
     let (staged, mut temporary) = StagedCopy::new(parent)?;
-    let copied = io::copy(&mut File::open(source)?, &mut temporary)
-        .and_then(|_| temporary.sync_all());
-    drop(temporary);
-    copied?;
+    io::copy(&mut File::open(source)?, &mut temporary)?;
     if plan::hash_file(&staged.0)?.0 != expected_hash {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "Copy SHA-256 does not match the plan"));
     }
-    // Same-directory hard link publishes atomically without replacing an existing entry.
-    fs::hard_link(&staged.0, destination)
+    if let Some(date) = date {
+        let mut original = File::open(&staged.0)?;
+        if let Some((offset, segments)) = metadata::additions(&mut original, date)? {
+            original.rewind()?;
+            let (edited, mut file) = StagedCopy::new(parent)?;
+            io::copy(&mut Read::by_ref(&mut original).take(offset), &mut file)?;
+            file.write_all(&segments)?;
+            io::copy(&mut original, &mut file)?;
+            file.sync_all()?;
+            return Ok((edited, true));
+        }
+    }
+    temporary.sync_all()?;
+    Ok((staged, false))
 }
 
 #[cfg(test)]
@@ -375,16 +433,17 @@ mod tests {
         let source = root.join("source.jpg");
         let destination = root.join("destination.jpg");
         fs::write(&source, b"changed since planning").unwrap();
-        let result = copy_verified(
+        let result = stage_copy(
             &source,
-            &destination,
+            &root,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            None,
         );
         let remaining = fs::read_dir(&root).unwrap().count();
         let published = destination.exists();
         let original = fs::read(source).unwrap();
         fs::remove_dir_all(&root).unwrap();
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
         assert!(!published);
         assert_eq!(remaining, 1);
         assert_eq!(original, b"changed since planning");

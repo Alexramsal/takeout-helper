@@ -1,15 +1,16 @@
 mod capture;
 mod copy;
 mod manifest;
+mod metadata;
 mod plan;
 mod verify;
 
 use std::{env, io, path::PathBuf, process::ExitCode};
 
-const USAGE: &str = "Usage:\n  takeout-helper plan --input <Takeout> --output <Fotos>\n  takeout-helper run --copy --input <Takeout> --output <Fotos> [--layout chronological|albums|both]\n  takeout-helper verify --output <Fotos>\n\nSafety:\n  plan writes its JSON report to stdout and never changes files.\n  run requires --copy and will never move or overwrite source files.";
+const USAGE: &str = "Usage:\n  takeout-helper plan --input <Takeout> --output <Fotos>\n  takeout-helper run --copy --input <Takeout> --output <Fotos> [--layout chronological|albums|both] [--write-capture-date]\n  takeout-helper verify --output <Fotos>\n\nSafety:\n  plan writes its JSON report to stdout and never changes files.\n  run requires --copy and will never move or overwrite source files.";
 
 #[derive(Debug, PartialEq, Eq)]
-enum Command { Plan { input: PathBuf, output: PathBuf }, Run { input: PathBuf, output: PathBuf, layout: copy::Layout }, Verify { output: PathBuf }, Help }
+enum Command { Plan { input: PathBuf, output: PathBuf }, Run { input: PathBuf, output: PathBuf, layout: copy::Layout, write_date: bool }, Verify { output: PathBuf }, Help }
 
 fn required_path(value: Option<String>, flag: &str) -> Result<PathBuf, String> { value.map(PathBuf::from).ok_or_else(|| format!("Missing required {flag}.\n\n{USAGE}")) }
 fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
@@ -17,7 +18,9 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String
     if matches!(command.as_str(), "help" | "--help" | "-h") { return Ok(Command::Help) }
     let (mut input, mut output, mut copy) = (None, None, false);
     let mut layout = copy::Layout::Chronological;
+    let mut write_date = false;
     while let Some(flag) = args.next() { match flag.as_str() { "--input" => input = args.next(), "--output" => output = args.next(), "--copy" => copy = true,
+        "--write-capture-date" if command == "run" => write_date = true,
         "--layout" if command == "run" => {
             layout = match args.next().as_deref() {
                 Some("chronological") => copy::Layout::Chronological,
@@ -29,7 +32,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String
         _ => return Err(format!("Unknown option: {flag}\n\n{USAGE}")) } }
     match command.as_str() {
         "plan" => Ok(Command::Plan { input: required_path(input, "--input")?, output: required_path(output, "--output")? }),
-        "run" if copy => Ok(Command::Run { input: required_path(input, "--input")?, output: required_path(output, "--output")?, layout }),
+        "run" if copy => Ok(Command::Run { input: required_path(input, "--input")?, output: required_path(output, "--output")?, layout, write_date }),
         "run" => Err(format!("Refusing to run without --copy. No files were changed.\n\n{USAGE}")),
         "verify" => Ok(Command::Verify { output: required_path(output, "--output")? }),
         _ => Err(format!("Unknown command: {command}\n\n{USAGE}")),
@@ -48,8 +51,8 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Ok(Command::Run { input, output, layout }) => {
-            match copy::run(&input, &output, layout)
+        Ok(Command::Run { input, output, layout, write_date }) => {
+            match copy::run(&input, &output, layout, write_date)
                 .and_then(|report| plan::write_report(io::stdout().lock(), &report))
             {
                 Ok(()) => ExitCode::SUCCESS,
@@ -103,7 +106,7 @@ mod tests {
     fn run_accepts_explicit_copy() {
         assert_eq!(
             parse_args(["run", "--copy", "--input", "Takeout", "--output", "Fotos"].map(String::from)),
-            Ok(Command::Run { input: "Takeout".into(), output: "Fotos".into(), layout: copy::Layout::Chronological })
+            Ok(Command::Run { input: "Takeout".into(), output: "Fotos".into(), layout: copy::Layout::Chronological, write_date: false })
         );
     }
 }

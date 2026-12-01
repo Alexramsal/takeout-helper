@@ -32,7 +32,17 @@ cargo run -- run --copy --input Takeout --output Fotos
 
 This scans again and copies media to the chronological paths. Input and output directories must not overlap. Each copy is written into the destination filesystem, checked against the plan's SHA-256, then published without replacing an existing entry. This release requires a filesystem that supports hard links for that publish step; it never hard-links to the original. Use a destination you control and do not modify it while copying.
 
-The command stops on the first error; previously published copies remain. Successful runs write the same JSON to stdout and to `takeout-report.json` in the output folder. If that path already exists, the report uses the first available numbered name (`takeout-report-2.json`, `takeout-report-3.json`, etc.). No existing report is replaced. If saving the report fails, verified copies remain and the command exits with an error; rerun to reuse them. Sidecars remain in the source; embedded metadata is not edited. Run the same command with the same input and output to resume. `takeout-manifest.sqlite` records the source path, destination, expected SHA-256 and verification state for each copy. Matching registered files are rehashed and reused; unexpected or changed destination files are rejected. The JSON summary distinguishes `copied` and `reused`. An abrupt termination can leave a hidden `.takeout-*.partial` file; it is not reused.
+The command stops on the first error; previously published copies remain. Successful runs write the same JSON to stdout and to `takeout-report.json` in the output folder. If that path already exists, the report uses the first available numbered name (`takeout-report-2.json`, `takeout-report-3.json`, etc.). No existing report is replaced. If saving the report fails, verified copies remain and the command exits with an error; rerun to reuse them. Sidecars remain in the source; embedded metadata is not edited by default. Run the same command with the same input and output to resume. `takeout-manifest.sqlite` records the source path, destination, source SHA-256, output SHA-256 when different, and verification state for each copy. Matching registered files are rehashed and reused; unexpected or changed destination files are rejected. The JSON summary distinguishes `copied` and `reused`. An abrupt termination can leave a hidden `.takeout-*.partial` file; it is not reused.
+
+### Optional JPEG capture dates
+
+```bash
+cargo run -- run --copy --write-capture-date --input Takeout --output Fotos
+```
+
+Adds the resolved UTC capture date to missing EXIF and XMP blocks in new `.jpg` and `.jpeg` copies. Existing blocks are preserved byte for byte, even when they lack a date; other formats and JPEGs with unrecognized or oversized headers are copied unchanged. The option works with all layouts. Combined exports use the representative copy’s date for its album links.
+
+The original hash is checked before editing a temporary copy. `verify` checks the final published bytes. Existing registered copies are never retroactively edited; interrupted copies retain their originally reserved bytes and date. The manifest upgrades from version 1 on `run --copy`; this release can still verify version 1 without writing, but older binaries cannot open version 2 manifests.
 
 ## Export albums
 

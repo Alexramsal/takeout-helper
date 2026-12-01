@@ -40,14 +40,19 @@ pub fn open(output: &Path) -> io::Result<Connection> {
         ).map_err(db_error)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID).map_err(db_error)?;
         tx.pragma_update(None, "user_version", 1).map_err(db_error)?;
-    } else if id != APPLICATION_ID || version != 1 {
+    } else if id != APPLICATION_ID || !matches!(version, 1 | 2) {
         return Err(io::Error::other("Unsupported Takeout manifest"));
+    }
+    if version < 2 {
+        tx.execute_batch("ALTER TABLE copies ADD COLUMN output_sha256 TEXT;
+                          ALTER TABLE copies ADD COLUMN capture_date INTEGER;").map_err(db_error)?;
+        tx.pragma_update(None, "user_version", 2).map_err(db_error)?;
     }
     tx.commit().map_err(db_error)?;
     Ok(db)
 }
 
-pub fn open_read_only(output: &Path) -> io::Result<Connection> {
+pub fn open_read_only(output: &Path) -> io::Result<(Connection, i32)> {
     let path = output.join(FILENAME);
     if !fs::symlink_metadata(&path)?.file_type().is_file() {
         return Err(io::Error::other("Manifest path is not a regular file"));
@@ -62,10 +67,10 @@ pub fn open_read_only(output: &Path) -> io::Result<Connection> {
         .map_err(db_error)?;
     let id: i32 = db.pragma_query_value(None, "application_id", |row| row.get(0)).map_err(db_error)?;
     let version: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(db_error)?;
-    if id != APPLICATION_ID || version != 1 {
+    if id != APPLICATION_ID || !matches!(version, 1 | 2) {
         return Err(io::Error::other("Unsupported Takeout manifest"));
     }
-    Ok(db)
+    Ok((db, version))
 }
 
 pub struct RegisteredCopy {
@@ -102,13 +107,18 @@ pub struct Entry<'a> {
     pub sha256: &'a str,
 }
 
+pub struct OutputHash {
+    pub sha256: String,
+    pub capture_date: Option<i64>,
+}
+
 impl Entry<'_> {
-    pub fn reserve(&self, db: &mut Connection, reference: Option<&str>, destination_exists: impl FnOnce() -> io::Result<bool>) -> io::Result<()> {
+    pub fn reserve(&self, db: &mut Connection, reference: Option<&str>, destination_exists: impl FnOnce() -> io::Result<bool>, prepare: impl FnOnce() -> io::Result<Option<OutputHash>>) -> io::Result<Option<OutputHash>> {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
-        let existing: Option<(String, String, String)> = tx.query_row(
-            "SELECT source_root, source_path, sha256 FROM copies WHERE destination = ?1",
+        let existing = tx.query_row(
+            "SELECT source_root, source_path, sha256, output_sha256, capture_date FROM copies WHERE destination = ?1",
             [self.destination],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, Option<String>>(3)?, row.get(4)?)),
         ).optional().map_err(db_error)?;
         if let Some(chronological) = reference {
             tx.execute_batch(
@@ -129,10 +139,11 @@ impl Entry<'_> {
                 }
             }
         }
-        if let Some((root, path, sha256)) = existing {
+        let final_hash = if let Some((root, path, sha256, output, capture_date)) = existing {
             if root != self.source_root || path != self.source_path || sha256 != self.sha256 {
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, "A different manifest entry already exists for this destination"));
             }
+            output.map(|sha256| OutputHash { sha256, capture_date })
         } else {
             if !self.destination.starts_with("Albums/") {
                 let other: bool = tx.query_row(
@@ -148,10 +159,13 @@ impl Entry<'_> {
             if destination_exists()? {
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Destination already exists and is not registered"));
             }
+            let output = prepare()?;
             // Commit intent before publication so a restart can recover the publish/commit gap.
             tx.execute(
-                "INSERT INTO copies VALUES (?1, ?2, ?3, ?4, 0)",
-                params![self.destination, self.source_root, self.source_path, self.sha256],
+                "INSERT INTO copies (destination, source_root, source_path, sha256, verified, output_sha256, capture_date)
+                 VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
+                params![self.destination, self.source_root, self.source_path, self.sha256,
+                    output.as_ref().map(|hash| &hash.sha256), output.as_ref().and_then(|hash| hash.capture_date)],
             ).map_err(db_error)?;
             if let Some(chronological) = reference {
                 tx.execute(
@@ -159,8 +173,10 @@ impl Entry<'_> {
                     params![self.destination, chronological],
                 ).map_err(db_error)?;
             }
-        }
-        tx.commit().map_err(db_error)
+            output
+        };
+        tx.commit().map_err(db_error)?;
+        Ok(final_hash)
     }
 
     pub fn finish(&self, db: &mut Connection, publish: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
