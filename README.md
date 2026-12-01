@@ -8,7 +8,9 @@ Safety: Plan-only by default. Copy is explicit. Never overwrite or move source f
 
 Point `plan` at an extracted Takeout folder. It inventories supported photo and video filenames, matches adjacent `<file>.json` or `<file>.supplemental-metadata.json` sidecars, and groups byte-identical media by SHA-256. `media_bytes` is the total before deduplication. For a matching sidecar, the report reads `photoTakenTime.timestamp` as Unix seconds. Missing, unreadable, oversized and invalid data produce a `null` timestamp and an explanatory `capture_status`. Other date sources are not yet used.
 
-Each `proposed_destination` is relative to the selected output directory. With a valid capture timestamp, the format is `YYYY/MM/YYYY-MM-DD_HH-MM-SS_<filename>` in UTC. Otherwise it is `date-unknown/<filename>`. These are previews: `plan` does not create directories, copy files or resolve destination collisions.
+Each `proposed_destination` is relative to the selected output directory. With a valid capture timestamp, the format is `YYYY/MM/YYYY-MM-DD_HH-MM-SS_<filename>` in UTC. Otherwise it is `date-unknown/<filename>`. `proposed_album_destination` previews `Albums/<album>/<filename>` from the first folder under `Google Photos/` (or under the selected folder if it is already the photos root). Loose files and recognized annual buckets (`Photos from YYYY`, `Fotos de YYYY`, `YYYY`) have no album destination.
+
+Within each layout, planned paths are compared case-insensitively. A later collision receives the first eight SHA-256 characters before the extension, plus a counter if needed. The plan does not check existing files in the destination or create directories or copies.
 
 ```bash
 cargo run -- plan --input Takeout --output Fotos

@@ -20,6 +20,7 @@ S11. "Ambas: biblioteca cronológica + referencias/enlaces; copias solo si no ha
 - T2a | S2,S5,S7,S8 | inline | complete | `1385d71`: read-only media inventory, sidecar filenames, SHA-256, JSON stdout
 - T2b.1 | S7 | inline | complete | `f8bbca5`: read capture timestamps from associated Takeout JSON; report missing or invalid values
 - T2b.layout | S2,S9 | inline | complete | Read-only UTC paths; RED and GREEN in L11
+- T2b.albums | S2,S9,S10 | inline | complete | Album and collision preview; RED and GREEN in L13
 - T2b.2 | S5-S10 | inline | pending | Other date sources, manifest, copy, verification, output layouts
 - T3 | S11 | inline | pending | Album references after core proof
 - T4 | GUI | inline | pending | Tauri UI after core proof
@@ -36,3 +37,5 @@ L8. T2a committed as `1385d71`; no push. Next bounded unit: parse Google Takeout
 L9. T2b.1: fixture failed before capture fields existed, then passed with exact Unix seconds and distinct missing/invalid sidecar states; full locked offline suite: five tests passed. No dependency or parser changes. `cargo fmt` unavailable. Next: resolve dates and produce destination paths without writing files.
 L10. “Añadir al JSON de `plan` las rutas cronológicas propuestas (`YYYY/MM/` o `date-unknown/`) y probar con fixtures que no se crean archivos ni se modifica el origen.” Preview uses existing Takeout capture timestamps in UTC; fallback sources, album layout and filename collision resolution remain separate.
 L11. RED: CLI fixture expected the first proposed path but received null. GREEN: expected chronological and date-unknown paths, unchanged input bytes and absent output. Locked offline suite: five tests passed. Separate UTC probe under Pacific/Honolulu: six dates passed, including pre-epoch, leap day and both supported year bounds. No dependencies or CLI parser changes.
+L12. “Añadir al JSON de plan la vista previa por álbumes y la resolución determinista de colisiones con un hash corto; probar con fixtures que ni el origen ni el destino cambian.” Preview both layouts without adding CLI flags. Infer album names from first-level folders under Google Photos (or the selected photos root); omit year buckets and loose files.
+L13. RED: CLI fixture received no album preview. GREEN: album folder inferred, annual bucket omitted, both layouts resolve colliding planned paths with stable short hash and counter. Repeated reports identical; source and existing destination bytes unchanged. Locked offline suite: six tests passed. No dependencies or CLI parser changes; rustfmt unavailable.

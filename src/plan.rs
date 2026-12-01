@@ -32,6 +32,8 @@ pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
     media.sort();
 
     let mut first_by_hash: HashMap<String, String> = HashMap::new();
+    let mut chronological_paths = HashSet::new();
+    let mut album_paths = HashSet::new();
     let mut files = Vec::with_capacity(media.len());
     let mut media_bytes = 0;
     let mut duplicate_files = 0;
@@ -40,15 +42,20 @@ pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
         let relative = report_path(input, &path)?;
         let matched_sidecar = find_sidecar(&path, &sidecars);
         let (capture_timestamp, capture_status) = capture_time(matched_sidecar.map(PathBuf::as_path));
-        let proposed_destination = chronological_destination(
-            relative.rsplit('/').next().expect("media path has a filename"),
-            capture_timestamp,
-        );
+        let filename = relative.rsplit('/').next().expect("media path has a filename");
         let sidecar = matched_sidecar
             .map(|path| report_path(input, path))
             .transpose()?;
         let (sha256, size) = hash_file(&path)
             .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
+        let proposed_destination = unique_destination(
+            chronological_destination(filename, capture_timestamp),
+            &sha256,
+            &mut chronological_paths,
+        );
+        let proposed_album_destination = album_name(&relative).map(|album| {
+            unique_destination(format!("Albums/{album}/{filename}"), &sha256, &mut album_paths)
+        });
         let duplicate_of = if let Some(first) = first_by_hash.get(&sha256) {
             duplicate_files += 1;
             Some(first.clone())
@@ -64,6 +71,7 @@ pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
             "capture_timestamp": capture_timestamp,
             "capture_status": capture_status,
             "proposed_destination": proposed_destination,
+            "proposed_album_destination": proposed_album_destination,
             "sha256": sha256,
             "bytes": size,
             "duplicate_of": duplicate_of,
@@ -130,6 +138,38 @@ fn capture_time(sidecar: Option<&Path>) -> (Option<i64>, &'static str) {
         }
         _ => (None, "invalid_timestamp"),
     }
+}
+
+fn album_name(relative: &str) -> Option<&str> {
+    let photo_path = relative.strip_prefix("Google Photos/").unwrap_or(relative);
+    let (folder, _) = photo_path.split_once('/')?;
+    if is_year_bucket(folder) {
+        None
+    } else {
+        Some(folder)
+    }
+}
+
+fn is_year_bucket(folder: &str) -> bool {
+    ["Photos from ", "Fotos de ", ""]
+        .into_iter()
+        .filter_map(|prefix| folder.strip_prefix(prefix))
+        .any(|year| year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn unique_destination(path: String, sha256: &str, occupied: &mut HashSet<String>) -> String {
+    if occupied.insert(path.to_lowercase()) {
+        return path;
+    }
+    let (stem, extension) = path.rsplit_once('.').expect("media path has an extension");
+    let hash = &sha256[..8];
+    let mut candidate = format!("{stem}-{hash}.{extension}");
+    let mut index = 2;
+    while !occupied.insert(candidate.to_lowercase()) {
+        candidate = format!("{stem}-{hash}-{index}.{extension}");
+        index += 1;
+    }
+    candidate
 }
 
 fn chronological_destination(filename: &str, timestamp: Option<i64>) -> String {

@@ -83,3 +83,67 @@ fn run_without_copy_refuses_before_creating_output() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("Refusing to run without --copy"));
     assert!(!output.exists());
 }
+
+#[test]
+fn plan_previews_albums_and_disambiguates_paths_without_writes() {
+    let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let fixture = Fixture(std::env::temp_dir().join(format!(
+        "takeout-albums-{}-{id}",
+        std::process::id()
+    )));
+    let input = fixture.0.join("Takeout");
+    let output = fixture.0.join("Fotos");
+    let photos = input.join("Google Photos");
+    let sources = [
+        ("Photos from 2020/a.jpg", b"abc"),
+        ("Trip/a.jpg", b"abc"),
+        ("Trip/nested/a.jpg", b"abc"),
+        ("Trip/nested/b/a.jpg", b"abc"),
+    ];
+    for (name, bytes) in sources {
+        let path = photos.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    fs::create_dir(&output).unwrap();
+    fs::write(output.join("keep.txt"), b"unchanged").unwrap();
+
+    let run_plan = || {
+        let result = Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
+            .args(["plan", "--input"])
+            .arg(&input)
+            .arg("--output")
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        assert!(result.stderr.is_empty());
+        result.stdout
+    };
+    let report = run_plan();
+    assert_eq!(report, run_plan());
+    let report: serde_json::Value = serde_json::from_slice(&report).unwrap();
+    let files = report["files"].as_array().unwrap();
+    let expected = [
+        ("date-unknown/a.jpg", None),
+        ("date-unknown/a-ba7816bf.jpg", Some("Albums/Trip/a.jpg")),
+        ("date-unknown/a-ba7816bf-2.jpg", Some("Albums/Trip/a-ba7816bf.jpg")),
+        ("date-unknown/a-ba7816bf-3.jpg", Some("Albums/Trip/a-ba7816bf-2.jpg")),
+    ];
+    assert_eq!(files.len(), expected.len());
+    assert_eq!(report["duplicate_files"], 3);
+    for (file, (chronological, album)) in files.iter().zip(expected) {
+        assert_eq!(file["proposed_destination"], chronological);
+        assert_eq!(file.get("proposed_album_destination").unwrap().as_str(), album);
+    }
+    assert_eq!(fs::read_dir(&input).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&photos).unwrap().count(), 2);
+    for (folder, count) in [("Photos from 2020", 1), ("Trip", 2), ("Trip/nested", 2), ("Trip/nested/b", 1)] {
+        assert_eq!(fs::read_dir(photos.join(folder)).unwrap().count(), count);
+    }
+    for (name, bytes) in sources {
+        assert_eq!(fs::read(photos.join(name)).unwrap(), bytes);
+    }
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
+    assert_eq!(fs::read(output.join("keep.txt")).unwrap(), b"unchanged");
+}
