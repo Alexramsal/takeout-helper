@@ -463,17 +463,107 @@ fn run_album_layout_reuses_planned_paths_and_resumes_without_overwriting() {
 #[test]
 fn layout_option_does_not_change_other_commands_or_grant_copy_consent() {
     let binary = env!("CARGO_BIN_EXE_takeout-helper");
-    for (command, expected) in [
-        ("plan", "Unknown option: --layout"),
-        ("verify", "Unknown option: --layout"),
-        ("run", "Refusing to run without --copy"),
-    ] {
-        let result = Command::new(binary)
-            .args([command, "--layout", "albums"])
-            .output()
-            .unwrap();
-        assert_eq!(result.status.code(), Some(2));
-        assert!(result.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&result.stderr).starts_with(expected));
+    for layout in ["albums", "both"] {
+        for (command, expected) in [
+            ("plan", "Unknown option: --layout"),
+            ("verify", "Unknown option: --layout"),
+            ("run", "Refusing to run without --copy"),
+        ] {
+            let result = Command::new(binary)
+                .args([command, "--layout", layout])
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(2));
+            assert!(result.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&result.stderr).starts_with(expected));
+        }
     }
+}
+
+#[test]
+fn combined_layout_preserves_memberships_and_resumes_without_duplicate_copies() {
+    let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let fixture = Fixture(std::env::temp_dir().join(format!("takeout-both-{}-{id}", std::process::id())));
+    let input = fixture.0.join("Takeout");
+    let output = fixture.0.join("Fotos");
+    let first = output.join("Albums/Family/a.jpg");
+    let second = output.join("Albums/Trip/a.jpg");
+    let chronological = "2020/01/2020-01-01_12-30-00_a.jpg";
+    for folder in ["Family", "Trip", "Photos from 2020"] {
+        let folder = input.join("Google Photos").join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("a.jpg"), b"same photo").unwrap();
+    }
+    let sidecar = input.join("Google Photos/Photos from 2020/a.jpg.json");
+    fs::write(&sidecar, br#"{"photoTakenTime":{"timestamp":"1577881800"}}"#).unwrap();
+    fs::create_dir_all(second.parent().unwrap()).unwrap();
+    fs::write(&second, b"pre-existing").unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_takeout-helper"))
+            .args(args).arg("--output").arg(&output).output().unwrap()
+    };
+    let run = || invoke(&["run", "--copy", "--layout", "both", "--input", input.to_str().unwrap()]);
+    let failed = run();
+    assert_eq!(failed.status.code(), Some(2));
+    assert!(failed.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("already exists"));
+    assert_eq!(fs::read(&second).unwrap(), b"pre-existing");
+    assert_eq!(fs::read(&first).unwrap(), b"same photo");
+    assert!(!output.join("takeout-report.json").exists());
+    fs::remove_file(&second).unwrap();
+    // Simulate interruption between linking and committing verification.
+    let db = rusqlite::Connection::open(output.join("takeout-manifest.sqlite")).unwrap();
+    db.execute("UPDATE copies SET verified = 0 WHERE destination = 'Albums/Family/a.jpg'", []).unwrap();
+    drop(db);
+
+    let resumed = run();
+    assert!(resumed.status.success(), "{}", String::from_utf8_lossy(&resumed.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&resumed.stdout).unwrap();
+    assert_eq!(report["layout"], "both");
+    assert_eq!(report["copied"], 0);
+    assert_eq!(report["reused"], 1);
+    assert_eq!(report["linked"], 1);
+    assert_eq!(report["reused_album_entries"], 1);
+    for item in report["files"].as_array().unwrap() {
+        assert_eq!(item["chronological_copy"], chronological);
+    }
+    assert_eq!(fs::read(output.join("takeout-report.json")).unwrap(), resumed.stdout);
+    assert_eq!(fs::read(&second).unwrap(), b"same photo");
+    assert!(!output.join("date-unknown").exists());
+
+    let repeat = run();
+    assert!(repeat.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&repeat.stdout).unwrap();
+    assert_eq!(report["copied"], 0);
+    assert_eq!(report["linked"], 0);
+    assert_eq!(report["reused_album_entries"], 2);
+    let db = rusqlite::Connection::open(output.join("takeout-manifest.sqlite")).unwrap();
+    let mut query = db.prepare("SELECT album_destination, chronological_destination FROM album_memberships ORDER BY album_destination").unwrap();
+    let memberships: Vec<(String, String)> = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(memberships, [
+        ("Albums/Family/a.jpg".to_owned(), chronological.to_owned()),
+        ("Albums/Trip/a.jpg".to_owned(), chronological.to_owned()),
+    ]);
+    let verified = invoke(&["verify"]);
+    assert!(verified.status.success());
+    let verified: serde_json::Value = serde_json::from_slice(&verified.stdout).unwrap();
+    assert_eq!(verified["ok"], 3);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let copy = fs::metadata(output.join(chronological)).unwrap();
+        for path in [&first, &second] {
+            let link = fs::symlink_metadata(path).unwrap();
+            assert!(link.is_file());
+            assert_eq!((link.dev(), link.ino()), (copy.dev(), copy.ino()));
+        }
+        assert_eq!(copy.nlink(), 3);
+        let source = fs::metadata(input.join("Google Photos/Family/a.jpg")).unwrap();
+        assert_ne!((source.dev(), source.ino()), (copy.dev(), copy.ino()));
+    }
+    for folder in ["Family", "Trip", "Photos from 2020"] {
+        assert_eq!(fs::read(input.join("Google Photos").join(folder).join("a.jpg")).unwrap(), b"same photo");
+    }
+    assert_eq!(fs::read(sidecar).unwrap(), br#"{"photoTakenTime":{"timestamp":"1577881800"}}"#);
 }

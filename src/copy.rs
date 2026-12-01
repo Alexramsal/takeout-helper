@@ -1,6 +1,7 @@
 use crate::{manifest, plan};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     io,
     path::{Component, Path, PathBuf},
@@ -11,6 +12,7 @@ use std::{
 pub enum Layout {
     Chronological,
     Albums,
+    Both,
 }
 
 pub fn run(input: &Path, output: &Path, layout: Layout) -> io::Result<Value> {
@@ -20,8 +22,12 @@ pub fn run(input: &Path, output: &Path, layout: Layout) -> io::Result<Value> {
         return Err(io::Error::other("Input and output directories must not overlap"));
     }
     let mut report = plan::scan(&input, &output)?;
-    let files = report["files"].as_array().expect("inventory contains files");
     let source_root = input.to_str().ok_or_else(|| io::Error::other("Input path is not valid Unicode"))?;
+    if layout == Layout::Both {
+        run_combined(&input, &output, source_root, &mut report)?;
+        return save_report(&output, report);
+    }
+    let files = report["files"].as_array().expect("inventory contains files");
     let mut db = None;
     let mut copied = 0;
     let mut reused = 0;
@@ -29,6 +35,7 @@ pub fn run(input: &Path, output: &Path, layout: Layout) -> io::Result<Value> {
     for item in files {
         let destination = match layout {
             Layout::Chronological => item["proposed_destination"].as_str().expect("inventory destination"),
+            Layout::Both => unreachable!("combined layout handled separately"),
             Layout::Albums => match item["proposed_album_destination"].as_str() {
                 Some(destination) => destination,
                 None => {
@@ -45,25 +52,9 @@ pub fn run(input: &Path, output: &Path, layout: Layout) -> io::Result<Value> {
         };
         let source = join_relative(&input, entry.source_path)?;
         let destination = join_relative(&output, entry.destination)?;
-        let result = (|| {
-            let parent = destination.parent().expect("destination has parent");
-            ensure_destination_directory(&output, parent)?;
-            if db.is_none() {
-                db = Some(manifest::open(&output)?);
-            }
-            let db = db.as_mut().expect("manifest opened");
-            entry.reserve(db, || Ok(destination_metadata(&destination)?.is_some()))?;
-            entry.finish(db, || match destination_metadata(&destination)? {
-                None => {
-                    copy_verified(&source, &destination, entry.sha256)?;
-                    Ok(true)
-                }
-                Some(metadata) if metadata.file_type().is_file()
-                    && plan::hash_file(&destination)?.0 == entry.sha256 => Ok(false),
-                Some(_) => Err(io::Error::new(io::ErrorKind::AlreadyExists,
-                    "Destination already exists but does not match the manifest SHA-256")),
-            })
-        })();
+        let result = publish_entry(&output, &mut db, &entry, &destination, None, || {
+            copy_verified(&source, &destination, entry.sha256)
+        });
         match result {
             Ok(true) => copied += 1,
             Ok(false) => reused += 1,
@@ -82,7 +73,103 @@ pub fn run(input: &Path, output: &Path, layout: Layout) -> io::Result<Value> {
     }
     report["copied"] = json!(copied);
     report["reused"] = json!(reused);
-    persist_report(&output, &report).map_err(|error| {
+    save_report(&output, report)
+}
+
+fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Value) -> io::Result<()> {
+    let files = report["files"].as_array_mut().expect("inventory contains files");
+    let mut representatives = HashMap::new();
+    for (index, item) in files.iter().enumerate() {
+        let hash = item["sha256"].as_str().expect("inventory hash");
+        let chosen = representatives.entry(hash.to_owned()).or_insert(index);
+        if files[*chosen]["capture_timestamp"].is_null() && !item["capture_timestamp"].is_null() {
+            *chosen = index;
+        }
+    }
+    let mut db = None;
+    let mut published = vec![false; files.len()];
+    let (mut copied, mut reused, mut linked, mut reused_album_entries) = (0, 0, 0, 0);
+    for index in 0..files.len() {
+        let item = &files[index];
+        let hash = item["sha256"].as_str().expect("inventory hash");
+        let chosen = representatives[hash];
+        let chronological = files[chosen]["proposed_destination"].as_str().expect("inventory destination").to_owned();
+        let copy = join_relative(output, &chronological)?;
+        let canonical = combined_entry(source_root, &files[chosen], &chronological, hash);
+        // Publish the representative before any link, even when it sorts after an album member.
+        if !published[chosen] {
+            let source = join_relative(input, canonical.source_path)?;
+            if publish_entry(output, &mut db, &canonical, &copy, None, || {
+                copy_verified(&source, &copy, hash)
+            })? {
+                copied += 1;
+            } else {
+                reused += 1;
+            }
+            published[chosen] = true;
+        }
+        if let Some(album) = item["proposed_album_destination"].as_str() {
+            let destination = join_relative(output, album)?;
+            if publish_entry(output, &mut db, &combined_entry(source_root, item, album, hash), &destination, Some(&chronological), || {
+                fs::hard_link(&copy, &destination)
+            })? {
+                linked += 1;
+            } else {
+                reused_album_entries += 1;
+            }
+        }
+        files[index]["chronological_copy"] = json!(chronological);
+    }
+    if db.is_none() {
+        fs::create_dir_all(output)?;
+        manifest::open(output)?;
+    }
+    report["layout"] = json!("both");
+    report["copied"] = json!(copied);
+    report["reused"] = json!(reused);
+    report["linked"] = json!(linked);
+    report["reused_album_entries"] = json!(reused_album_entries);
+    Ok(())
+}
+
+fn combined_entry<'a>(source_root: &'a str, item: &'a Value, destination: &'a str, sha256: &'a str) -> manifest::Entry<'a> {
+    manifest::Entry {
+        source_root,
+        source_path: item["path"].as_str().expect("inventory path"),
+        destination,
+        sha256,
+    }
+}
+
+fn publish_entry(
+    output: &Path,
+    db: &mut Option<rusqlite::Connection>,
+    entry: &manifest::Entry<'_>,
+    destination: &Path,
+    reference: Option<&str>,
+    publish: impl FnOnce() -> io::Result<()>,
+) -> io::Result<bool> {
+    let parent = destination.parent().expect("destination has parent");
+    ensure_destination_directory(output, parent)?;
+    if db.is_none() {
+        *db = Some(manifest::open(output)?);
+    }
+    let db = db.as_mut().expect("manifest opened");
+    entry.reserve(db, reference, || Ok(destination_metadata(destination)?.is_some()))?;
+    entry.finish(db, || match destination_metadata(destination)? {
+        None => {
+            publish()?;
+            Ok(true)
+        }
+        Some(metadata) if metadata.file_type().is_file()
+            && plan::hash_file(destination)?.0 == entry.sha256 => Ok(false),
+        Some(_) => Err(io::Error::new(io::ErrorKind::AlreadyExists,
+            "Destination already exists but does not match the manifest SHA-256")),
+    })
+}
+
+fn save_report(output: &Path, report: Value) -> io::Result<Value> {
+    persist_report(output, &report).map_err(|error| {
         io::Error::new(error.kind(), format!("Cannot save JSON report in {}: {error}", output.display()))
     })?;
     Ok(report)

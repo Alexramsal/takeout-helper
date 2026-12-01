@@ -76,13 +76,32 @@ pub struct Entry<'a> {
 }
 
 impl Entry<'_> {
-    pub fn reserve(&self, db: &mut Connection, destination_exists: impl FnOnce() -> io::Result<bool>) -> io::Result<()> {
+    pub fn reserve(&self, db: &mut Connection, reference: Option<&str>, destination_exists: impl FnOnce() -> io::Result<bool>) -> io::Result<()> {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
         let existing: Option<(String, String, String)> = tx.query_row(
             "SELECT source_root, source_path, sha256 FROM copies WHERE destination = ?1",
             [self.destination],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional().map_err(db_error)?;
+        if let Some(chronological) = reference {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS album_memberships (
+                    album_destination TEXT PRIMARY KEY NOT NULL REFERENCES copies(destination),
+                    chronological_destination TEXT NOT NULL REFERENCES copies(destination)
+                );",
+            ).map_err(db_error)?;
+            if existing.is_some() {
+                let target: Option<String> = tx.query_row(
+                    "SELECT chronological_destination FROM album_memberships WHERE album_destination = ?1",
+                    [self.destination],
+                    |row| row.get(0),
+                ).optional().map_err(db_error)?;
+                if target.as_deref() != Some(chronological) {
+                    return Err(io::Error::new(io::ErrorKind::AlreadyExists,
+                        "A different manifest entry already exists for this album destination"));
+                }
+            }
+        }
         if let Some((root, path, sha256)) = existing {
             if root != self.source_root || path != self.source_path || sha256 != self.sha256 {
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, "A different manifest entry already exists for this destination"));
@@ -96,6 +115,12 @@ impl Entry<'_> {
                 "INSERT INTO copies VALUES (?1, ?2, ?3, ?4, 0)",
                 params![self.destination, self.source_root, self.source_path, self.sha256],
             ).map_err(db_error)?;
+            if let Some(chronological) = reference {
+                tx.execute(
+                    "INSERT INTO album_memberships VALUES (?1, ?2)",
+                    params![self.destination, chronological],
+                ).map_err(db_error)?;
+            }
         }
         tx.commit().map_err(db_error)
     }

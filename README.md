@@ -38,6 +38,16 @@ cargo run -- run --copy --layout albums --input Takeout --output Fotos
 
 The default is `--layout chronological`. Album mode copies to the `proposed_album_destination` paths shown by `plan`. Files without an album are left in the source and counted as `skipped_without_album` in the report. Repeat the command with the same layout to resume. Album copies use the same SQLite integrity checks and no-replace rules as chronological copies.
 
+## Export chronologically and by album
+
+```bash
+cargo run -- run --copy --layout both --input Takeout --output Fotos
+```
+
+This mode keeps one chronological copy per distinct SHA-256, preferring a source entry with a known capture date when available. It uses the album paths from `plan` and creates hard links to the verified chronological copy, never to the Takeout originals. The manifest's `album_memberships` table records each album path and its chronological destination. `verify` checks both types of entry. The combined report lists the actual `chronological_copy` for each source and counts new and reused album entries as `linked` and `reused_album_entries`.
+
+Use the same input and destination to resume; start with a new destination when switching from an album-only export. Album and chronological paths must support hard links on the same filesystem. If linking fails, the command stops without switching to full copies. Editing an exported hard link edits the shared exported file, so keep the exported media unchanged if you want `verify` to pass.
+
 ## Verify an existing library
 
 ```bash

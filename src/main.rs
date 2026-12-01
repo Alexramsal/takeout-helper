@@ -5,7 +5,7 @@ mod verify;
 
 use std::{env, io, path::PathBuf, process::ExitCode};
 
-const USAGE: &str = "Usage:\n  takeout-helper plan --input <Takeout> --output <Fotos>\n  takeout-helper run --copy --input <Takeout> --output <Fotos> [--layout chronological|albums]\n  takeout-helper verify --output <Fotos>\n\nSafety:\n  plan writes its JSON report to stdout and never changes files.\n  run requires --copy and will never move or overwrite source files.";
+const USAGE: &str = "Usage:\n  takeout-helper plan --input <Takeout> --output <Fotos>\n  takeout-helper run --copy --input <Takeout> --output <Fotos> [--layout chronological|albums|both]\n  takeout-helper verify --output <Fotos>\n\nSafety:\n  plan writes its JSON report to stdout and never changes files.\n  run requires --copy and will never move or overwrite source files.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command { Plan { input: PathBuf, output: PathBuf }, Run { input: PathBuf, output: PathBuf, layout: copy::Layout }, Verify { output: PathBuf }, Help }
@@ -21,7 +21,8 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String
             layout = match args.next().as_deref() {
                 Some("chronological") => copy::Layout::Chronological,
                 Some("albums") => copy::Layout::Albums,
-                _ => return Err(format!("Expected chronological or albums after --layout.\n\n{USAGE}")),
+                Some("both") => copy::Layout::Both,
+                _ => return Err(format!("Expected chronological, albums or both after --layout.\n\n{USAGE}")),
             };
         }
         _ => return Err(format!("Unknown option: {flag}\n\n{USAGE}")) } }
