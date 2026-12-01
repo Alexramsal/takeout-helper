@@ -15,7 +15,22 @@ pub enum Layout {
     Both,
 }
 
+#[derive(Clone, Copy)]
+pub enum CopyBoundary {
+    BeforeEntry,
+    BeforeReport,
+}
+
 pub fn run(input: &Path, output: &Path, layout: Layout, write_date: bool) -> io::Result<Value> {
+    run_with_checkpoints(input, output, &layout, write_date, |_| true)
+        .map(|report| report.expect("uninterrupted export returns a report"))
+}
+
+/// Returning false stops between publications without saving a final report.
+pub fn run_with_checkpoints(
+    input: &Path, output: &Path, layout: &Layout, write_date: bool,
+    mut proceed: impl FnMut(CopyBoundary) -> bool,
+) -> io::Result<Option<Value>> {
     let input = input.canonicalize()?;
     let output = resolve_output(output)?;
     if output.starts_with(&input) || input.starts_with(&output) {
@@ -24,7 +39,7 @@ pub fn run(input: &Path, output: &Path, layout: Layout, write_date: bool) -> io:
     let mut report = plan::scan(&input, &output)?;
     let source_root = input.to_str().ok_or_else(|| io::Error::other("Input path is not valid Unicode"))?;
     let mut db = None;
-    let registered = if layout != Layout::Albums && destination_metadata(&output.join(manifest::FILENAME))?.is_some() {
+    let registered = if *layout != Layout::Albums && destination_metadata(&output.join(manifest::FILENAME))?.is_some() {
         let existing = manifest::open(&output)?;
         let paths = manifest::chronological(&existing, source_root)?;
         db = Some(existing);
@@ -32,9 +47,11 @@ pub fn run(input: &Path, output: &Path, layout: Layout, write_date: bool) -> io:
     } else {
         Vec::new()
     };
-    if layout == Layout::Both {
-        run_combined(&input, &output, source_root, &mut report, db, &registered, write_date)?;
-        return save_report(&output, report);
+    if *layout == Layout::Both {
+        if !run_combined(&input, &output, source_root, &mut report, db, &registered, write_date, &mut proceed)? {
+            return Ok(None);
+        }
+        return save_report(&output, report).map(Some);
     }
     let files = report["files"].as_array_mut().expect("inventory contains files");
     let mut pinned = HashMap::new();
@@ -73,6 +90,7 @@ pub fn run(input: &Path, output: &Path, layout: Layout, write_date: bool) -> io:
         };
         let source = join_relative(&input, entry.source_path)?;
         let destination = join_relative(&output, entry.destination)?;
+        if !proceed(CopyBoundary::BeforeEntry) { return Ok(None); }
         let result = publish_entry(&output, &mut db, &entry, &destination, Publication::Copy {
             source: &source, date: requested_date(item, write_date),
         });
@@ -83,7 +101,7 @@ pub fn run(input: &Path, output: &Path, layout: Layout, write_date: bool) -> io:
                 } else {
                     reused += 1;
                 }
-                if layout == Layout::Chronological {
+                if *layout == Layout::Chronological {
                     item["proposed_destination"] = json!(entry.destination);
                 }
             }
@@ -92,7 +110,8 @@ pub fn run(input: &Path, output: &Path, layout: Layout, write_date: bool) -> io:
             ))),
         }
     }
-    if layout == Layout::Albums {
+    if !proceed(CopyBoundary::BeforeReport) { return Ok(None); }
+    if *layout == Layout::Albums {
         if db.is_none() {
             fs::create_dir_all(&output)?;
             manifest::open(&output)?;
@@ -102,10 +121,10 @@ pub fn run(input: &Path, output: &Path, layout: Layout, write_date: bool) -> io:
     }
     report["copied"] = json!(copied);
     report["reused"] = json!(reused);
-    save_report(&output, report)
+    save_report(&output, report).map(Some)
 }
 
-fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Value, mut db: Option<rusqlite::Connection>, registered: &[manifest::RegisteredCopy], write_date: bool) -> io::Result<()> {
+fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Value, mut db: Option<rusqlite::Connection>, registered: &[manifest::RegisteredCopy], write_date: bool, proceed: &mut impl FnMut(CopyBoundary) -> bool) -> io::Result<bool> {
     let files = report["files"].as_array_mut().expect("inventory contains files");
     let mut representatives = HashMap::new();
     for (index, item) in files.iter().enumerate() {
@@ -146,6 +165,7 @@ fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Val
                 canonical.source_path = &row.source;
             }
             // Publish the representative before any link, even when it sorts after an album member.
+            if !proceed(CopyBoundary::BeforeEntry) { return Ok(false); }
             let (created, output_hash) = publish_entry(output, &mut db, &canonical, &copy, Publication::Copy {
                 source: &source, date: requested_date(representative, write_date),
             })?;
@@ -161,6 +181,7 @@ fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Val
         let copy = join_relative(output, &chronological)?;
         if let Some(album) = item["proposed_album_destination"].as_str() {
             let destination = join_relative(output, album)?;
+            if !proceed(CopyBoundary::BeforeEntry) { return Ok(false); }
             if publish_entry(output, &mut db, &combined_entry(source_root, item, album, hash), &destination, Publication::Link {
                 source: &copy, target: &chronological, sha256: output_hash.as_deref(),
             })?.0 {
@@ -171,6 +192,7 @@ fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Val
         }
         files[index]["chronological_copy"] = json!(chronological);
     }
+    if !proceed(CopyBoundary::BeforeReport) { return Ok(false); }
     if db.is_none() {
         fs::create_dir_all(output)?;
         manifest::open(output)?;
@@ -180,7 +202,7 @@ fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Val
     report["reused"] = json!(reused);
     report["linked"] = json!(linked);
     report["reused_album_entries"] = json!(reused_album_entries);
-    Ok(())
+    Ok(true)
 }
 
 fn date_rank(item: &Value) -> u8 {

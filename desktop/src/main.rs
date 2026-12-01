@@ -2,20 +2,32 @@
 
 use serde_json::{json, Value};
 use std::{io, path::Path, sync::{Arc, atomic::{AtomicU8, Ordering}}};
-use takeout_helper::plan::ScanProgress;
+use takeout_helper::{copy::CopyBoundary, plan::ScanProgress};
 
 const IDLE: u8 = 0;
 const RUNNING: u8 = 1;
 const CANCELLED: u8 = 2;
+const COPYING: u8 = 3;
+const PAUSE_REQUESTED: u8 = 4;
+const FINISHING_EXPORT: u8 = 5;
+const CONFIRMING_EXPORT: u8 = 6;
 
 #[derive(Default)]
 struct Jobs(Arc<AtomicU8>);
 
 impl Jobs {
     fn start(&self) -> Result<Job, String> {
-        self.0.compare_exchange(IDLE, RUNNING, Ordering::Relaxed, Ordering::Relaxed)
+        self.acquire(RUNNING)
+    }
+
+    fn acquire(&self, state: u8) -> Result<Job, String> {
+        self.0.compare_exchange(IDLE, state, Ordering::Relaxed, Ordering::Relaxed)
             .map_err(|_| "An analysis is already running".to_owned())?;
         Ok(Job(self.0.clone()))
+    }
+
+    fn pause_export(&self) -> bool {
+        self.0.compare_exchange(COPYING, PAUSE_REQUESTED, Ordering::Relaxed, Ordering::Relaxed).is_ok()
     }
 
     fn cancel(&self) {
@@ -26,6 +38,17 @@ impl Jobs {
 struct Job(Arc<AtomicU8>);
 
 impl Job {
+    fn begin_export(&self) {
+        self.0.store(COPYING, Ordering::Relaxed);
+    }
+
+    fn continue_export(&self, boundary: CopyBoundary) -> bool {
+        match boundary {
+            CopyBoundary::BeforeEntry => self.0.load(Ordering::Relaxed) == COPYING,
+            CopyBoundary::BeforeReport => self.0.compare_exchange(COPYING, FINISHING_EXPORT, Ordering::Relaxed, Ordering::Relaxed).is_ok(),
+        }
+    }
+
     fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Relaxed) == CANCELLED
     }
@@ -165,6 +188,7 @@ fn export_with_confirmation(
     layout: &str,
     write_capture_date: bool,
     mut progress: impl FnMut(ExportPhase),
+    proceed: impl FnMut(CopyBoundary) -> bool,
     confirm: impl FnOnce(&Path, &Path) -> bool,
 ) -> Result<Value, String> {
     use takeout_helper::{copy, verify};
@@ -192,8 +216,10 @@ fn export_with_confirmation(
         return Err("A folder changed. Analyze again before copying.".into());
     }
     progress(ExportPhase::Copying);
-    let copied = copy::run(&input, &output, layout, write_capture_date)
-        .map_err(|error| format!("Export did not finish: {error}"))?;
+    let Some(copied) = copy::run_with_checkpoints(&input, &output, &layout, write_capture_date, proceed)
+        .map_err(|error| format!("Export did not finish: {error}"))? else {
+        return Ok(json!({"paused": true}));
+    };
     progress(ExportPhase::Verifying);
     let (checked, clean) = verify::run(&output)
         .map_err(|error| format!("Export finished, but verification could not complete: {error}"))?;
@@ -216,15 +242,15 @@ async fn copy_and_verify(
 ) -> Result<Value, String> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
 
-    let job = jobs.start()?;
+    let job = jobs.acquire(CONFIRMING_EXPORT)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let _job = job;
         export_with_confirmation(Path::new(&input), Path::new(&output), &layout, write_capture_date, |phase| {
+            if phase == ExportPhase::Copying { job.begin_export(); }
             let _ = progress.send(match phase {
                 ExportPhase::Copying => "copying",
                 ExportPhase::Verifying => "verifying",
             });
-        }, |source, destination| {
+        }, |boundary| job.continue_export(boundary), |source, destination| {
             let metadata = if write_capture_date { "Add missing capture dates to new JPEG copies" } else { "Preserve metadata as-is" };
             let message = format!("Copy files without replacing existing media, then verify the destination library?\n\nSource: {}\nDestination: {}\nLayout: {layout}\nMetadata: {metadata}",
                 source.display(), destination.display());
@@ -234,11 +260,16 @@ async fn copy_and_verify(
     }).await.map_err(|error| format!("Cannot complete export: {error}"))?
 }
 
+#[tauri::command]
+fn pause_export(jobs: tauri::State<'_, Jobs>) -> bool {
+    jobs.pause_export()
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Jobs::default())
-        .invoke_handler(tauri::generate_handler![preview, cancel_preview, copy_and_verify])
+        .invoke_handler(tauri::generate_handler![preview, cancel_preview, copy_and_verify, pause_export])
         .run(tauri::generate_context!())
         .expect("Cannot start Takeout Helper");
 }
@@ -251,6 +282,50 @@ mod tests {
     struct Fixture(PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn pause_stops_publication_and_resume_reuses_verified_copies() {
+        use takeout_helper::{copy, verify};
+        use std::{fs::FileTimes, time::{Duration, UNIX_EPOCH}};
+        for (layout, total) in [(copy::Layout::Chronological, 2), (copy::Layout::Albums, 2), (copy::Layout::Both, 4)] {
+            let (_root, input, output) = fresh("pause");
+            fs::create_dir(input.join("Trip")).unwrap();
+            for (file, bytes) in [("a.jpg", b"abc"), ("b.jpg", b"xyz")] {
+                fs::write(input.join("Trip").join(file), bytes).unwrap();
+            }
+            let jobs = Jobs::default();
+            let job = jobs.start().unwrap();
+            assert!(!jobs.pause_export());
+            job.begin_export();
+            let mut visits = 0;
+            let result = copy::run_with_checkpoints(&input, &output, &layout, false, |boundary| {
+                visits += 1;
+                if visits == 2 { assert!(jobs.pause_export()); }
+                job.continue_export(boundary)
+            }).unwrap();
+            assert!(result.is_none());
+            drop(job);
+            let (partial, clean) = verify::run(&output).unwrap();
+            assert!(clean);
+            assert_eq!(partial["ok"], 1);
+            assert!(!output.join("takeout-report.json").exists());
+            let completed = output.join(partial["files"][0]["destination"].as_str().unwrap());
+            let marker = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+            fs::File::options().write(true).open(&completed).unwrap().set_times(FileTimes::new().set_modified(marker)).unwrap();
+            let job = jobs.start().unwrap();
+            job.begin_export();
+            let result = copy::run_with_checkpoints(&input, &output, &layout, false, |boundary| job.continue_export(boundary)).unwrap().unwrap();
+            assert_eq!(result["reused"], 1);
+            assert_eq!(result["copied"], 1);
+            assert!(!jobs.pause_export());
+            assert_eq!(completed.metadata().unwrap().modified().unwrap(), marker);
+            let (verified, clean) = verify::run(&output).unwrap();
+            assert!(clean);
+            assert_eq!(verified["ok"], total);
+            assert_eq!(fs::read(input.join("Trip/a.jpg")).unwrap(), b"abc");
+            assert_eq!(fs::read(input.join("Trip/b.jpg")).unwrap(), b"xyz");
+        }
     }
 
     #[test]
@@ -267,7 +342,7 @@ mod tests {
                 assert_eq!(fs::read(&destination).unwrap(), b"abc");
                 fs::write(&destination, b"xyz").unwrap();
             }
-        }, |_, _| true);
+        }, |_| true, |_, _| true);
         assert_eq!(phases, [ExportPhase::Copying, ExportPhase::Verifying]);
         assert!(result.unwrap_err().contains("1 changed"));
         assert_eq!(fs::read(&source).unwrap(), b"abc");
@@ -283,7 +358,7 @@ mod tests {
         fs::create_dir(&output).unwrap();
         let source = input.join("Trip/photo.jpg");
         fs::write(&source, b"abc").unwrap();
-        let export = |confirmed| export_with_confirmation(&input, &output, "albums", false, |_| {}, |_, _| confirmed);
+        let export = |confirmed| export_with_confirmation(&input, &output, "albums", false, |_| {}, |_| true, |_, _| confirmed);
         assert_eq!(export(false).unwrap(), Value::Null);
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
         assert_eq!(fs::read(&source).unwrap(), b"abc");
@@ -416,7 +491,7 @@ mod tests {
         let (_root, input, output) = fresh("layout");
         fs::write(input.join("photo.jpg"), b"x").unwrap();
         let mut asked = false;
-        let result = export_with_confirmation(&input, &output, "bogus", false, |_| {}, |_, _| { asked = true; true });
+        let result = export_with_confirmation(&input, &output, "bogus", false, |_| {}, |_| true, |_, _| { asked = true; true });
         assert_eq!(result.unwrap_err(), "Unknown export layout");
         assert!(!asked);
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
@@ -425,24 +500,24 @@ mod tests {
     #[test]
     fn probe_relative_paths_rejected() {
         let (_root, input, output) = fresh("relative");
-        let result = export_with_confirmation(&input, Path::new("relative/out"), "chronological", false, |_| {}, |_, _| true);
+        let result = export_with_confirmation(&input, Path::new("relative/out"), "chronological", false, |_| {}, |_| true, |_, _| true);
         assert_eq!(result.unwrap_err(), "Choose two absolute folder paths");
-        let result = export_with_confirmation(Path::new("relative/in"), &output, "chronological", false, |_| {}, |_, _| true);
+        let result = export_with_confirmation(Path::new("relative/in"), &output, "chronological", false, |_| {}, |_| true, |_, _| true);
         assert_eq!(result.unwrap_err(), "Choose two absolute folder paths");
     }
 
     #[test]
     fn probe_overlap_and_missing_rejected() {
         let (root, input, _output) = fresh("overlap");
-        let result = export_with_confirmation(&input, &input, "chronological", false, |_| {}, |_, _| true);
+        let result = export_with_confirmation(&input, &input, "chronological", false, |_| {}, |_| true, |_, _| true);
         assert_eq!(result.unwrap_err(), "Choose two existing folders that do not overlap");
         let nested = input.join("out");
         fs::create_dir(&nested).unwrap();
-        let result = export_with_confirmation(&input, &nested, "chronological", false, |_| {}, |_, _| true);
+        let result = export_with_confirmation(&input, &nested, "chronological", false, |_| {}, |_| true, |_, _| true);
         assert!(result.unwrap_err().contains("overlap"));
-        let result = export_with_confirmation(&root.0.join("gone"), &input, "chronological", false, |_| {}, |_, _| true);
+        let result = export_with_confirmation(&root.0.join("gone"), &input, "chronological", false, |_| {}, |_| true, |_, _| true);
         assert!(result.unwrap_err().starts_with("Source folder:"));
-        let result = export_with_confirmation(&input, &root.0.join("gone"), "chronological", false, |_| {}, |_, _| true);
+        let result = export_with_confirmation(&input, &root.0.join("gone"), "chronological", false, |_| {}, |_| true, |_, _| true);
         assert!(result.unwrap_err().starts_with("Destination folder:"));
     }
 
@@ -463,7 +538,7 @@ mod tests {
         let (_root, input, output) = fresh("decline");
         let bytes: &[u8] = b"original-bytes";
         fs::write(input.join("photo.jpg"), bytes).unwrap();
-        assert_eq!(export_with_confirmation(&input, &output, "both", false, |_| {}, |_, _| false).unwrap(), Value::Null);
+        assert_eq!(export_with_confirmation(&input, &output, "both", false, |_| {}, |_| true, |_, _| false).unwrap(), Value::Null);
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
         assert_eq!(fs::read(input.join("photo.jpg")).unwrap(), bytes);
     }
@@ -472,7 +547,7 @@ mod tests {
     fn probe_success_uses_core_copy_and_verify_same_hash() {
         let (_root, input, output) = fresh("success");
         fs::write(input.join("photo.jpg"), b"abc").unwrap();
-        let result = export_with_confirmation(&input, &output, "chronological", false, |_| {}, |_, _| true).unwrap();
+        let result = export_with_confirmation(&input, &output, "chronological", false, |_| {}, |_| true, |_, _| true).unwrap();
         assert_eq!(result["copied"], 1);
         assert_eq!(result["verified"], 1);
         let (report, clean) = takeout_helper::verify::run(&output).unwrap();

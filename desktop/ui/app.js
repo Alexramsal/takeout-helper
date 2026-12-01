@@ -6,9 +6,23 @@ const controls = document.querySelectorAll('#planner button');
 let busy = false;
 let cancellation;
 let currentPlan;
+let paused = false;
+let pauseRequest;
+
+function setPaused(value) {
+  paused = value;
+  const button = get('copy-and-verify');
+  button.textContent = value ? 'Resume and verify' : 'Copiar y verificar';
+  if (value) button.removeAttribute('lang');
+  else button.lang = 'es';
+}
 
 for (const id of ['layout', 'write-capture-date']) {
   get(id).addEventListener('change', () => {
+    if (paused) {
+      setPaused(false);
+      get('status').textContent = 'Options changed. Completed copies remain in the destination.';
+    }
     if (currentPlan) renderExportPreview(currentPlan);
     updateControls();
   });
@@ -36,6 +50,7 @@ for (const kind of Object.keys(folders)) {
       get(`${kind}-path`).textContent = folder;
       get('results').hidden = true;
       currentPlan = null;
+      setPaused(false);
       get('status').textContent = `${kind === 'source' ? 'Source' : 'Destination'} folder selected.`;
     } catch (error) {
       get('error').textContent = String(error);
@@ -65,6 +80,7 @@ get('planner').addEventListener('submit', async event => {
   updateControls();
   get('results').hidden = true;
   currentPlan = null;
+  setPaused(false);
   get('error').textContent = '';
   get('status').textContent = 'Analyzing folders. No files are being written.';
   get('scan').hidden = false;
@@ -120,6 +136,17 @@ get('planner').addEventListener('submit', async event => {
   }
 });
 
+const pauseButton = get('pause-export');
+pauseButton.addEventListener('click', () => {
+  if (pauseButton.disabled || pauseRequest) return;
+  pauseButton.disabled = true;
+  get('status').textContent = 'Pausing after the current file or link…';
+  pauseRequest = core.invoke('pause_export').catch(error => {
+    get('error').textContent = String(error);
+    if (!pauseButton.hidden) pauseButton.disabled = false;
+  }).finally(() => { pauseRequest = null; });
+});
+
 get('copy-and-verify').addEventListener('click', async () => {
   if (get('copy-and-verify').disabled) return;
   busy = true;
@@ -133,8 +160,12 @@ get('copy-and-verify').addEventListener('click', async () => {
     if (!receiving) return;
     if (phase === 'copying') {
       get('status').textContent = 'Copying files…';
+      pauseButton.hidden = false;
+      pauseButton.disabled = false;
     } else if (phase === 'verifying') {
       get('status').textContent = 'Verifying library hashes…';
+      pauseButton.hidden = true;
+      pauseButton.disabled = true;
     } else {
       return;
     }
@@ -145,6 +176,12 @@ get('copy-and-verify').addEventListener('click', async () => {
       input: folders.source, output: folders.destination, layout: get('layout').value,
       writeCaptureDate: get('write-capture-date').checked, progress,
     });
+    if (result?.paused) {
+      setPaused(true);
+      get('status').textContent = 'Copy paused. Completed copies were kept. Resume and verify to continue.';
+      return;
+    }
+    if (result !== null) setPaused(false);
     get('status').textContent = result === null ? 'Export declined. No files were written.'
       : `Copied: ${result.copied}. Reused: ${result.reused}. Library entries verified: ${result.verified}.`;
   } catch (error) {
@@ -153,6 +190,9 @@ get('copy-and-verify').addEventListener('click', async () => {
   } finally {
     receiving = false;
     bar.hidden = true;
+    pauseButton.hidden = true;
+    pauseButton.disabled = true;
+    await pauseRequest;
     busy = false;
     updateControls();
     get('copy-and-verify').focus();

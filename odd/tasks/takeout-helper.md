@@ -25,6 +25,8 @@ S17. “Conectar «Copiar y verificar» al núcleo Rust con confirmación explí
 
 S18. “Conectar la copia y la verificación a indicadores de progreso y probar con un fixture que la GUI distingue ambas fases y solo anuncia éxito cuando coinciden los hashes.”
 
+S19. “Add cooperative pause and resume at safe copy boundaries. Use a multi-file fixture to prove that pausing stops further publication and resuming reuses completed copies without overwriting them, then passes SHA-256 verification.”
+
 ## Tasks
 - T1 | S1-S4 | inline | complete | Parser rejects `run` without `--copy` and validates required paths
 - T2a | S2,S5,S7,S8 | inline | complete | `1385d71`: read-only media inventory, sidecar filenames, SHA-256, JSON stdout
@@ -49,6 +51,8 @@ S18. “Conectar la copia y la verificación a indicadores de progreso y probar 
 - T4.copy | S17 | inline | complete | Evidence L53; Risk items 2 and 4: consent before filesystem writes, shared job gate.
 
 - T4.progress | S18 | inline | complete | Evidence L55; commit subject `feat: show desktop export progress`.
+
+- T4.pause | S19 | inline | complete | Evidence L59; commit subject `feat: pause and resume desktop exports`; Risk item 4: copy boundary and asynchronous pause ordering.
 
 ## Log
 L1. User request: implement the active Takeout Helper goal.
@@ -106,3 +110,7 @@ L52. “Conectar «Copiar y verificar» al núcleo Rust con confirmación explí
 L53. RED: export_with_confirmation missing. GREEN: desktop 10/10 including six independent probes, CLI 20/20, Node UI IPC fixture. Native Linux dialog No kept destination empty; Yes produced a copy, manifest, and JSON report, with original intact and CLI verify ok: 1 (SHA-256 of abc). Independent verification found no blockers; no race-proof guarantee. RDD off. Rollback boundary: desktop export command, CTA, fixtures and README export paragraph; CLI/core unchanged.
 L54. “Conectar la copia y la verificación a indicadores de progreso y probar con un fixture que la GUI distingue ambas fases y solo anuncia éxito cuando coinciden los hashes.” RED: the Node fixture did not receive export phase events.
 L55. GREEN: desktop 11/11, CLI 20/20, Node fixture observed both phase messages in order, rejected a success message on failure, and ignored a late phase after completion. Rust fixture modified the copied bytes at verification start and correctly reported 1 changed; original intact. Native Linux build offline; No left destination empty, Yes displayed the verification summary and independent CLI verify returned ok: 1. Native transient phase rendering and screen-reader announcements not observed. RDD off. Rollback boundary: desktop export phase notifications, indicator, fixtures and documentation; core unchanged.
+L56. “Add cooperative pause and resume at safe copy boundaries. Use a multi-file fixture to prove that pausing stops further publication and resuming reuses completed copies without overwriting them, then passes SHA-256 verification.”
+L57. RED: missing copy checkpoints and Pause control. GREEN: desktop 12/12, CLI 20/20, Node fixture exercises pause/resume and confirms final result. Multi-file fixture pauses after one publication in all three layouts, preserves the completed file modification time and source bytes, then verifies every destination hash. Independent verification pending.
+L58. Offline Linux build passed. CLI plan/run/verify stdout, stderr and exit codes matched 87bc3aa. Native consent and verified export passed (ok: 1). Dedicated native Pause/Resume smoke was inconclusive: first run showed Pause and Copying, but the harness did not activate Pause; second run did not reach the confirmation dialog.
+L59. Independent verification found no blockers. Four distinct probes retained: before first publication, before report, tampered completed copy, and between canonical copy and album link. Existing multi-file desktop fixture covers mid-export and all layouts. Offline root 24/24, desktop 12/12, Node fixture and diff check passed. Independent CLI surface and manifest differential matched baseline. Native pause/resume activation remains unverified. RDD off. Rollback boundary: core checkpoints, desktop pause state/controls, tests and docs.

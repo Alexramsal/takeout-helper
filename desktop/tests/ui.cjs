@@ -20,11 +20,14 @@ let finish;
 let cancelCalls = 0;
 let exportCalls = 0;
 let notifyExport;
+let finishPause;
+let pauseCalls = 0;
 const controls = [{}, {}, {}];
 const context = {
   document: { getElementById: element, createElement: node, querySelectorAll: () => controls },
   window: { __TAURI__: { dialog: { open: async () => dialogs.shift() }, core: { Channel: class {}, invoke: async (name, args) => {
     if (name === 'cancel_preview') { cancelCalls++; finish(null); return; }
+    if (name === 'pause_export') { pauseCalls++; finishPause({ paused: true }); return true; }
     if (name === 'copy_and_verify') {
       assert.equal(args.input, '/fixture/source');
       assert.equal(args.output, '/fixture/destination');
@@ -36,11 +39,12 @@ const context = {
       args.progress.onmessage('copying');
       assert.equal(element('export-progress').hidden, false);
       assert.match(element('status').textContent, /^Copying/);
+      if (exportCalls === 4) return new Promise(resolve => { finishPause = resolve; });
       args.progress.onmessage('verifying');
       assert.match(element('status').textContent, /^Verifying/);
       assert.doesNotMatch(element('status').textContent, /entries verified/);
       if (exportCalls === 3) throw 'Export finished, but verification found issues';
-      return { copied: 2, reused: 0, verified: 4 };
+      return { copied: 2, reused: exportCalls === 5 ? 1 : 0, verified: 4 };
     }
     assert.equal(name, 'preview');
     assert.equal(args.input, '/fixture/source');
@@ -110,6 +114,16 @@ const context = {
   assert.match(element('error').textContent, /verification found issues/);
   assert.equal(element('status').textContent, '');
   assert.equal(element('export-progress').hidden, true);
+  const pausing = exportButton.click();
+  const pause = element('pause-export');
+  assert.equal(pause.disabled, false);
+  await pause.click();
+  await pausing;
+  assert.equal(pauseCalls, 1);
+  assert.match(element('status').textContent, /paused.*completed copies/i);
+  assert.match(exportButton.textContent, /Resume and verify/);
+  await exportButton.click();
+  assert.match(element('status').textContent, /Reused: 1.*verified: 4/);
   element('write-capture-date').checked = false;
   element('write-capture-date').change();
   assert.match(element('metadata-preview').textContent, /Preserve/);
