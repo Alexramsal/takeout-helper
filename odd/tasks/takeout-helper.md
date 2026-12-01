@@ -18,7 +18,7 @@ S11. "Ambas: biblioteca cronológica + referencias/enlaces; copias solo si no ha
 ## Tasks
 - T1 | S1-S4 | inline | complete | Parser rejects `run` without `--copy` and validates required paths
 - T2a | S2,S5,S7,S8 | inline | complete | `1385d71`: read-only media inventory, sidecar filenames, SHA-256, JSON stdout
-- T2b.1 | S7 | inline | complete | Read capture timestamps from associated Takeout JSON; report missing or invalid values
+- T2b.1 | S7 | inline | complete | `f8bbca5`: read capture timestamps from associated Takeout JSON; report missing or invalid values
 - T2b.2 | S5-S10 | inline | pending | Other date sources, manifest, copy, verification, output layouts
 - T3 | S11 | inline | pending | Album references after core proof
 - T4 | GUI | inline | pending | Tauri UI after core proof
