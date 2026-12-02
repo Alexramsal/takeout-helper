@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 const byId = new Map();
 const node = () => ({ textContent: '', hidden: false, children: [], focus() {},
-  removeAttribute(name) { delete this[name]; }, addEventListener(name, fn) { this[name] = fn; },
+  setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; }, addEventListener(name, fn) { this[name] = fn; },
   replaceChildren(...children) { this.children = children; },
   append(...children) { this.children.push(...children); },
 });
@@ -13,6 +13,10 @@ const element = id => {
   return byId.get(id);
 };
 const root = path.join(__dirname, '../ui');
+const markup = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+assert.match(markup, /id="workflow"/);
+assert.match(markup, /class="review-columns"/);
+assert.doesNotMatch(markup, /Copiar y verificar/);
 const dialogs = [null, '/fixture/source', '/fixture/destination'];
 let calls = 0;
 let reject = false;
@@ -44,9 +48,12 @@ const context = {
       args.progress.onmessage('copying');
       assert.equal(element('export-progress').hidden, false);
       assert.match(element('status').textContent, /^Copying/);
+      assert.equal(element('copy-phase').textContent, 'Copy · In progress');
       if (exportCalls === 4) return new Promise(resolve => { finishPause = resolve; });
       args.progress.onmessage('verifying');
       assert.match(element('status').textContent, /^Verifying/);
+      assert.equal(element('copy-phase').textContent, 'Copy · Complete');
+      assert.equal(element('verify-phase').textContent, 'Verify SHA-256 · In progress');
       assert.doesNotMatch(element('status').textContent, /entries verified/);
       if (exportCalls === 3) throw 'Export finished, but verification found issues';
       return { copied: 2, reused: exportCalls === 5 ? 1 : 0, verified: 4 };

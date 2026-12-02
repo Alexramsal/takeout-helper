@@ -8,9 +8,10 @@
   <script defer src="app.js"></script>
 </head>
 <body>
+<div class="app-bar"><strong>Takeout Helper</strong><span>Local files only</span></div>
 <main>
+  <ol id="workflow" aria-label="Workflow"><li id="prepare-step" aria-current="step">1 · Prepare</li><li id="review-step">2 · Review</li><li id="export-step">3 · Export</li></ol>
   <header>
-    <p class="eyebrow">TAKEOUT HELPER / LOCAL PLANNER</p>
     <h1>Plan your photo library</h1>
     <p>Choose your extracted Google Takeout folder and an existing destination. Planning never creates or changes files.</p>
   </header>
@@ -30,11 +31,15 @@
     <label for="scan-progress" id="scan-label">Analysis progress</label>
     <progress id="scan-progress"></progress>
   </div>
-  <progress id="export-progress" aria-label="Export progress" hidden></progress>
+  <div id="export-progress" class="phase-grid" hidden>
+    <div><p id="copy-phase">Copy · Pending</p><div id="copy-track" class="track" aria-hidden="true"></div></div>
+    <div><p id="verify-phase">Verify SHA-256 · Pending</p><div id="verify-track" class="track" aria-hidden="true"></div></div>
+  </div>
   <p id="status" role="status" aria-atomic="true"></p>
   <p id="error" role="alert"></p>
   <section id="verified-results" aria-labelledby="verified-title" hidden>
-    <h2 id="verified-title">Verified export</h2>
+    <h2 id="verified-title">Library verified</h2>
+    <dl class="result-totals"><div><dt>Files copied</dt><dd id="copied-total"></dd></div><div><dt>Files reused</dt><dd id="reused-total"></dd></div><div><dt>Entries verified</dt><dd id="verified-total"></dd></div></dl>
     <button id="open-destination" type="button">Open destination</button>
     <button id="export-report" type="button">Export report</button>
     <p id="result-status" role="status" aria-atomic="true"></p>
@@ -42,27 +47,32 @@
   <section id="results" aria-labelledby="results-title" hidden>
     <h2 id="results-title">Plan summary</h2>
     <p id="metrics"></p>
-    <fieldset>
-      <legend>Export options</legend>
-      <label for="layout">Library layout</label>
-      <select id="layout">
-        <option value="chronological">Chronological (year and month)</option>
-        <option value="albums">Albums only</option>
-        <option value="both">Chronological and albums</option>
-      </select>
-      <p><label><input id="write-capture-date" type="checkbox"> Add missing capture-date metadata to JPEG copies</label></p>
-    </fieldset>
-    <div role="status" aria-atomic="true">
-      <p id="layout-preview"></p>
-      <p id="metadata-preview"></p>
-      <p id="space-warning"></p>
+    <div class="review-columns">
+      <div id="timeline" class="panel">
+        <h3>Media by capture date (UTC)</h3>
+        <p id="timeline-note"></p>
+        <div id="years"></div>
+      </div>
+      <fieldset class="panel">
+        <legend>Export options</legend>
+        <label for="layout">Library layout</label>
+        <select id="layout">
+          <option value="chronological">Chronological (year and month)</option>
+          <option value="albums">Albums only</option>
+          <option value="both">Chronological and albums</option>
+        </select>
+        <div role="status" aria-atomic="true">
+          <p id="layout-path"></p>
+          <p id="layout-preview"></p>
+          <p id="metadata-preview"></p>
+          <p id="space-warning"></p>
+        </div>
+        <label class="metadata"><input id="write-capture-date" type="checkbox"> Add missing capture dates to new JPEG copies</label>
+      </fieldset>
     </div>
-    <button id="copy-and-verify" type="button" lang="es" disabled>Copiar y verificar</button>
-    <button id="pause-export" type="button" hidden disabled>Pause copy</button>
-    <div id="timeline">
-      <h3>Source media by capture date (UTC)</h3>
-      <p id="timeline-note"></p>
-      <div id="years"></div>
+    <div class="actions">
+      <button id="copy-and-verify" type="button" disabled>Copy and verify</button>
+      <button id="pause-export" type="button" hidden disabled>Pause copying</button>
     </div>
   </section>
 </main>

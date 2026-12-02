@@ -12,9 +12,7 @@ let pauseRequest;
 function setPaused(value) {
   paused = value;
   const button = get('copy-and-verify');
-  button.textContent = value ? 'Resume and verify' : 'Copiar y verificar';
-  if (value) button.removeAttribute('lang');
-  else button.lang = 'es';
+  button.textContent = value ? 'Resume and verify' : 'Copy and verify';
 }
 
 for (const id of ['layout', 'write-capture-date']) {
@@ -26,6 +24,21 @@ for (const id of ['layout', 'write-capture-date']) {
     if (currentPlan) renderExportPreview(currentPlan);
     updateControls();
   });
+}
+
+function setStep(step) {
+  for (const name of ['prepare', 'review', 'export']) {
+    const item = get(`${name}-step`);
+    if (name === step) item.setAttribute('aria-current', 'step');
+    else item.removeAttribute('aria-current');
+  }
+}
+
+function renderExportPhases(copy, verify) {
+  for (const [phase, label, state] of [['copy', 'Copy', copy], ['verify', 'Verify SHA-256', verify]]) {
+    get(`${phase}-phase`).textContent = `${label} · ${state}`;
+    get(`${phase}-track`).className = `track ${state === 'In progress' ? 'active' : state === 'Complete' ? 'complete' : ''}`;
+  }
 }
 
 function hideVerifiedResults() {
@@ -79,6 +92,7 @@ for (const kind of Object.keys(folders)) {
       currentPlan = null;
       hideVerifiedResults();
       setPaused(false);
+      setStep('prepare');
       get('status').textContent = `${kind === 'source' ? 'Source' : 'Destination'} folder selected.`;
     } catch (error) {
       get('error').textContent = String(error);
@@ -111,6 +125,7 @@ get('planner').addEventListener('submit', async event => {
   hideVerifiedResults();
   setPaused(false);
   get('error').textContent = '';
+  setStep('prepare');
   get('status').textContent = 'Analyzing folders. No files are being written.';
   get('scan').hidden = false;
   get('cancel').hidden = false;
@@ -149,6 +164,7 @@ get('planner').addEventListener('submit', async event => {
     currentPlan = plan;
     renderExportPreview(plan);
     get('results').hidden = false;
+    setStep('review');
     get('status').textContent = `Plan ready. Photos: ${plan.photos}. Videos: ${plan.videos}. Analysis errors: ${plan.analysis_errors}.`;
   } catch (error) {
     get('status').textContent = '';
@@ -190,10 +206,13 @@ get('copy-and-verify').addEventListener('click', async () => {
   progress.onmessage = phase => {
     if (!receiving) return;
     if (phase === 'copying') {
+      setStep('export');
+      renderExportPhases('In progress', 'Pending');
       get('status').textContent = 'Copying files…';
       pauseButton.hidden = false;
       pauseButton.disabled = false;
     } else if (phase === 'verifying') {
+      renderExportPhases('Complete', 'In progress');
       get('status').textContent = 'Verifying library hashes…';
       pauseButton.hidden = true;
       pauseButton.disabled = true;
@@ -214,7 +233,12 @@ get('copy-and-verify').addEventListener('click', async () => {
     }
     if (result !== null) {
       setPaused(false);
+      get('copied-total').textContent = String(result.copied);
+      get('reused-total').textContent = String(result.reused);
+      get('verified-total').textContent = String(result.verified);
       get('verified-results').hidden = false;
+    } else {
+      setStep('review');
     }
     get('status').textContent = result === null ? 'Export declined. No files were written.'
       : `Copied: ${result.copied}. Reused: ${result.reused}. Library entries verified: ${result.verified}.`;
@@ -265,6 +289,7 @@ function renderExportPreview(plan) {
     description = `${plan.media - plan.duplicate_files} chronological files and ${plan.album_entries} album links. Album links require filesystem support.`;
   }
   get('timeline').hidden = layout === 'albums';
+  get('layout-path').textContent = { chronological: 'YYYY/MM/ · date-unknown/', albums: 'Albums/<name>/', both: 'YYYY/MM/ · date-unknown/ · Albums/<name>/' }[layout];
   get('layout-preview').textContent = `${description} Estimated media data: ${bytes.toLocaleString()} bytes.`;
   get('metadata-preview').textContent = get('write-capture-date').checked
     ? 'Add missing EXIF/XMP capture dates to new JPEG copies only, when a date is available.'
