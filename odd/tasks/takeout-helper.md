@@ -66,6 +66,8 @@ S22. “Add a no-overwrite copy fallback for combined exports when hard links ar
 
 - T4.fallback | S22 | inline | complete | Evidence L67–L69; commit subject `feat: fall back to verified album copies`; Risk item 3: shared no-replace publication; item 5: platform bindings.
 
+- T2b.portability | NFC/NFD, case-only collision | inline | complete | `491248c`: NFC normalization + case-fold for collision_key(); unicode-normalization v0.1.26 dependency; 31/31 tests, CI 100% success across Linux/Windows/macOS.
+
 ## Log
 L1. User request: implement the active Takeout Helper goal.
 L2. Scope starts with the safe CLI core; GUI depends on a verified core.
@@ -136,3 +138,7 @@ L66. “Add a no-overwrite copy fallback for combined exports when hard links ar
 L67. RED: baseline 14a0912 combined export with Linux link/linkat returning EOPNOTSUPP exited 2 before publishing media.
 L68. GREEN: forced no links on native Linux produced a separate album copy, verify ok=2, preserved original and occupied paths, and reused both output inodes on repeat. All layouts matched baseline CLI output/status/report bytes with hard links available. Offline root 31/31, desktop 16/16, Node UI fixture and diff check passed. Independent verification pending.
 L69. Independent verification found no blockers. Retained the no-link/no-rename probe: exit 2, no media or partial files published, existing report and album entry preserved; resume succeeded once atomic publication became available. Final core/CLI 31/31; independent desktop 16/16 and Node fixture passed. RDD off. macOS/Windows bindings not compiled or run here. Rollback boundary: exclusive staged publication, album fallback, report counter, platform dependency, probes and docs.
+L70. User requested portability regression test for Unicode NFC/NFD and case-only filename collisions. Hypothesis: case-only resolves with to_lowercase(), NFC/NFD variants do not on normalization-insensitive filesystems (APFS, HFS+, NTFS).
+L71. T2b.portability: Created tests/portability.rs with two fixtures: case-only collision (Foto.jpg vs foto.jpg) and NFC vs NFD ('café.jpg' composed vs decomposed). RED hypothesis confirmed: destinations collide without normalization. GREEN: added unicode-normalization dependency and collision_key() using NFC canonical composition before case-fold; both tests pass on Linux toolchain 1.97 and in CI (ubuntu, windows, macos all success). Risk item 3: cross-platform filename collision prevention.
+L72. CI run 46794100323: 100% success across all three OS. Flujo CLI completo validado: plan → run --copy → verify con duplicados SHA-256, hard links en álbumes, y resume válido.
+L73. Usuarios bloqueados por verificación no realizable: UI real en Windows/macOS (clicks/screenshots - CI solo build simulado), Screen-reader announcements con Orca (conflictos DBus no resueltos), Durabilidad power-loss (solo pruebas SIGKILL hechas, no apagón real).
