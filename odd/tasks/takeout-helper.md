@@ -31,6 +31,8 @@ S20. “Add Open destination and Export report to the verified-results screen. T
 
 S21. “Add separate photo, video, and analysis-error counts to the GUI. Verify them in native Linux with a mixed-media fixture that leaves the source unchanged and the destination empty.”
 
+S22. “Add a no-overwrite copy fallback for combined exports when hard links are unavailable. Test that it preserves originals, verifies copied bytes, and resumes without replacing existing files.”
+
 ## Tasks
 - T1 | S1-S4 | inline | complete | Parser rejects `run` without `--copy` and validates required paths
 - T2a | S2,S5,S7,S8 | inline | complete | `1385d71`: read-only media inventory, sidecar filenames, SHA-256, JSON stdout
@@ -61,6 +63,8 @@ S21. “Add separate photo, video, and analysis-error counts to the GUI. Verify 
 - T4.results | S20 | inline | complete | Evidence L62; commit subject `feat: add verified export actions`; Risk item 2: native opener and report destination boundaries.
 
 - T4.counts | S21 | inline | complete | Evidence L64–L65; commit subject `feat: show desktop analysis counts`; Risk item 3: keep shared scanner and CLI output compatible.
+
+- T4.fallback | S22 | inline | complete | Evidence L67–L69; commit subject `feat: fall back to verified album copies`; Risk item 3: shared no-replace publication; item 5: platform bindings.
 
 ## Log
 L1. User request: implement the active Takeout Helper goal.
@@ -128,3 +132,7 @@ L62. Independent S20 verification found no blockers. Retained probes cover pause
 L63. “Add separate photo, video, and analysis-error counts to the GUI. Verify them in native Linux with a mixed-media fixture that leaves the source unchanged and the destination empty.”
 L64. RED: Node summary lacked photo/video/error labels. GREEN: desktop 16/16, root 25/25, Node fixture and locked offline Linux build passed. Native Linux displayed “Plan ready. Photos: 2. Videos: 1. Analysis errors: 1.” Six input SHA-256 checks matched, source file listing unchanged, destination empty. CLI plan/run/verify stdout, stderr, status and persisted report matched ec77ca9. Independent verification pending.
 L65. Independent verification found no blockers. Retained four S21 regression probes: metadata error boundaries and fallback, mixed-case classification, empty source, and CLI schema. Final offline suites: core/CLI 29/29, desktop 16/16, Node UI fixture and diff check passed. Native Linux and CLI baseline differential in L64. RDD off. Rollback boundary: S21 scanner counts, GUI display, fixtures and docs.
+L66. “Add a no-overwrite copy fallback for combined exports when hard links are unavailable. Test that it preserves originals, verifies copied bytes, and resumes without replacing existing files.”
+L67. RED: baseline 14a0912 combined export with Linux link/linkat returning EOPNOTSUPP exited 2 before publishing media.
+L68. GREEN: forced no links on native Linux produced a separate album copy, verify ok=2, preserved original and occupied paths, and reused both output inodes on repeat. All layouts matched baseline CLI output/status/report bytes with hard links available. Offline root 31/31, desktop 16/16, Node UI fixture and diff check passed. Independent verification pending.
+L69. Independent verification found no blockers. Retained the no-link/no-rename probe: exit 2, no media or partial files published, existing report and album entry preserved; resume succeeded once atomic publication became available. Final core/CLI 31/31; independent desktop 16/16 and Node fixture passed. RDD off. macOS/Windows bindings not compiled or run here. Rollback boundary: exclusive staged publication, album fallback, report counter, platform dependency, probes and docs.

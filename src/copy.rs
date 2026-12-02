@@ -95,8 +95,8 @@ pub fn run_with_checkpoints(
             source: &source, date: requested_date(item, write_date),
         });
         match result {
-            Ok((created, _)) => {
-                if created {
+            Ok((publication, _)) => {
+                if publication != Published::Reused {
                     copied += 1;
                 } else {
                     reused += 1;
@@ -147,6 +147,7 @@ fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Val
     let mut occupied = occupied_paths(registered);
     let mut published = HashMap::new();
     let (mut copied, mut reused, mut linked, mut reused_album_entries) = (0, 0, 0, 0);
+    let mut copied_album_entries = 0;
     for index in 0..files.len() {
         let item = &files[index];
         let hash = item["sha256"].as_str().expect("inventory hash");
@@ -166,10 +167,10 @@ fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Val
             }
             // Publish the representative before any link, even when it sorts after an album member.
             if !proceed(CopyBoundary::BeforeEntry) { return Ok(false); }
-            let (created, output_hash) = publish_entry(output, &mut db, &canonical, &copy, Publication::Copy {
+            let (publication, output_hash) = publish_entry(output, &mut db, &canonical, &copy, Publication::Copy {
                 source: &source, date: requested_date(representative, write_date),
             })?;
-            if created {
+            if publication != Published::Reused {
                 copied += 1;
             } else {
                 reused += 1;
@@ -182,12 +183,12 @@ fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Val
         if let Some(album) = item["proposed_album_destination"].as_str() {
             let destination = join_relative(output, album)?;
             if !proceed(CopyBoundary::BeforeEntry) { return Ok(false); }
-            if publish_entry(output, &mut db, &combined_entry(source_root, item, album, hash), &destination, Publication::Link {
+            match publish_entry(output, &mut db, &combined_entry(source_root, item, album, hash), &destination, Publication::Link {
                 source: &copy, target: &chronological, sha256: output_hash.as_deref(),
             })?.0 {
-                linked += 1;
-            } else {
-                reused_album_entries += 1;
+                Published::Linked => linked += 1,
+                Published::Copied => copied_album_entries += 1,
+                Published::Reused => reused_album_entries += 1,
             }
         }
         files[index]["chronological_copy"] = json!(chronological);
@@ -201,6 +202,9 @@ fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Val
     report["copied"] = json!(copied);
     report["reused"] = json!(reused);
     report["linked"] = json!(linked);
+    if copied_album_entries != 0 {
+        report["copied_album_entries"] = json!(copied_album_entries);
+    }
     report["reused_album_entries"] = json!(reused_album_entries);
     Ok(true)
 }
@@ -252,13 +256,16 @@ enum Publication<'a> {
     Link { source: &'a Path, target: &'a str, sha256: Option<&'a str> },
 }
 
+#[derive(PartialEq, Eq)]
+enum Published { Linked, Copied, Reused }
+
 fn publish_entry(
     output: &Path,
     db: &mut Option<rusqlite::Connection>,
     entry: &manifest::Entry<'_>,
     destination: &Path,
     publication: Publication<'_>,
-) -> io::Result<(bool, Option<String>)> {
+) -> io::Result<(Published, Option<String>)> {
     let parent = destination.parent().expect("destination has parent");
     ensure_destination_directory(output, parent)?;
     if db.is_none() {
@@ -287,14 +294,22 @@ fn publish_entry(
         }
     })?;
     let expected = output_hash.as_ref().map_or(entry.sha256, |hash| hash.sha256.as_str());
-    let created = entry.finish(db, || match destination_metadata(destination)? {
+    let published = entry.finish(db, || match destination_metadata(destination)? {
         None => {
             match publication {
                 Publication::Link { source, .. } => {
                     if plan::hash_file(source)?.0 != expected {
                         return Err(io::Error::other("Album target SHA-256 does not match the manifest"));
                     }
-                    fs::hard_link(source, destination)?;
+                    match fs::hard_link(source, destination) {
+                        Ok(()) => Ok(Published::Linked),
+                        Err(error) if link_unavailable(&error) => {
+                            let (copy, _) = stage_copy(source, parent, expected, None)?;
+                            publish_staged(&copy, destination)?;
+                            Ok(Published::Copied)
+                        }
+                        Err(error) => Err(error),
+                    }
                 }
                 Publication::Copy { source, .. } => {
                     let date = output_hash.as_ref().and_then(|hash| hash.capture_date);
@@ -305,17 +320,17 @@ fn publish_entry(
                     if output_hash.is_some() && plan::hash_file(&copy.0)?.0 != expected {
                         return Err(io::Error::other("Staged copy SHA-256 does not match the manifest"));
                     }
-                    fs::hard_link(&copy.0, destination)?;
+                    publish_staged(&copy, destination)?;
+                    Ok(Published::Copied)
                 }
             }
-            Ok(true)
         }
         Some(metadata) if metadata.file_type().is_file()
-            && plan::hash_file(destination)?.0 == expected => Ok(false),
+            && plan::hash_file(destination)?.0 == expected => Ok(Published::Reused),
         Some(_) => Err(io::Error::new(io::ErrorKind::AlreadyExists,
             "Destination already exists but does not match the manifest SHA-256")),
     })?;
-    Ok((created, output_hash.map(|hash| hash.sha256)))
+    Ok((published, output_hash.map(|hash| hash.sha256)))
 }
 
 fn save_report(output: &Path, report: Value) -> io::Result<Value> {
@@ -340,7 +355,7 @@ pub fn persist_report(output: &Path, report: &Value) -> io::Result<PathBuf> {
             format!("takeout-report-{number}.json")
         };
         let path = output.join(name);
-        match fs::hard_link(&staged.0, &path) {
+        match publish_staged(&staged, &path) {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
@@ -409,6 +424,77 @@ impl StagedCopy {
     }
 }
 
+fn link_unavailable(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if matches!(error.raw_os_error(), Some(libc::EXDEV | libc::EPERM | libc::EMLINK | libc::ENOSYS | libc::EOPNOTSUPP)) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(1 | 17 | 50 | 1142)) {
+        // INVALID_FUNCTION, NOT_SAME_DEVICE, NOT_SUPPORTED, TOO_MANY_LINKS.
+        return true;
+    }
+    false
+}
+
+fn publish_staged(staged: &StagedCopy, destination: &Path) -> io::Result<()> {
+    match fs::hard_link(&staged.0, destination) {
+        Err(error) if link_unavailable(&error) => rename_no_replace(&staged.0, destination),
+        result => result,
+    }
+}
+
+// The stage and destination share a parent. Never substitute a check-then-rename
+// or publish a partial file: a failed operation leaves the manifest resumable.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    let source = CString::new(source.as_os_str().as_bytes())?;
+    let destination = CString::new(destination.as_os_str().as_bytes())?;
+    // Both pointers remain valid NUL-terminated paths for the call.
+    #[cfg(target_os = "linux")]
+    let result = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, source.as_ptr(),
+        libc::AT_FDCWD, destination.as_ptr(), libc::RENAME_NOREPLACE) };
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(windows)]
+fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    let wide = |path: &Path| -> io::Result<Vec<u16>> {
+        let mut path: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if path.contains(&0) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Path contains NUL"));
+        }
+        path.push(0);
+        Ok(path)
+    };
+    let source = wide(source)?;
+    let destination = wide(destination)?;
+    // Both buffers are terminated; zero flags omit REPLACE_EXISTING and COPY_ALLOWED.
+    if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0) } != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn rename_no_replace(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "No atomic no-replace publication on this platform"))
+}
+
 impl Drop for StagedCopy {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
@@ -448,6 +534,28 @@ fn stage_copy(source: &Path, parent: &Path, expected_hash: &str, date: Option<i6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn exclusive_rename_preserves_an_occupied_destination() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("takeout-rename-{}-{stamp}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let (staged, mut file) = StagedCopy::new(&root).unwrap();
+        file.write_all(b"new").unwrap();
+        drop(file);
+        let (existing, mut file) = StagedCopy::new(&root).unwrap();
+        file.write_all(b"keep").unwrap();
+        drop(file);
+        let result = rename_no_replace(&staged.0, &existing.0);
+        let before = fs::read(&existing.0).unwrap();
+        let after = fs::read(&staged.0).unwrap();
+        drop((staged, existing));
+        fs::remove_dir(&root).unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(before, b"keep");
+        assert_eq!(after, b"new");
+    }
 
     #[test]
     fn sha256_mismatch_never_publishes_and_cleans_up() {

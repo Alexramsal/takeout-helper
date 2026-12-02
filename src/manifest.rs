@@ -179,7 +179,7 @@ impl Entry<'_> {
         Ok(final_hash)
     }
 
-    pub fn finish(&self, db: &mut Connection, publish: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
+    pub fn finish<T>(&self, db: &mut Connection, publish: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
         let copied = publish()?;
         tx.execute("UPDATE copies SET verified = 1 WHERE destination = ?1 AND verified = 0", [self.destination]).map_err(db_error)?;
