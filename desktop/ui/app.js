@@ -142,13 +142,14 @@ get('planner').addEventListener('submit', async event => {
       return;
     }
     const metrics = get('metrics');
-    metrics.textContent = `Media: ${plan.media} · JSON sidecars: ${plan.sidecars} · Duplicates: ${plan.duplicate_files}\n`
+    metrics.textContent = `Photos: ${plan.photos} · Videos: ${plan.videos} · JSON sidecars: ${plan.sidecars} · Duplicates: ${plan.duplicate_files}\n`
+      + `Analysis errors: ${plan.analysis_errors} (invalid or unreadable matched metadata)\n`
       + `Media data: ${plan.media_bytes.toLocaleString()} bytes · Free space: ${plan.available_bytes.toLocaleString()} bytes`;
     renderTimeline(plan.timeline, plan.undated);
     currentPlan = plan;
     renderExportPreview(plan);
     get('results').hidden = false;
-    get('status').textContent = `Plan ready. ${plan.media} media files.`;
+    get('status').textContent = `Plan ready. Photos: ${plan.photos}. Videos: ${plan.videos}. Analysis errors: ${plan.analysis_errors}.`;
   } catch (error) {
     get('status').textContent = '';
     get('error').textContent = String(error);

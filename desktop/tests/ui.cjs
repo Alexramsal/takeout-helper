@@ -58,7 +58,7 @@ const context = {
     args.progress?.onmessage({ phase: 'hashing', done: 2, total: 3 });
     if (calls === 1) return new Promise(resolve => { finish = resolve; });
     if (reject) throw 'Destination is not writable';
-    return { media: 3, sidecars: 1, duplicate_files: 1, media_bytes: 4096, available_bytes: 2500,
+    return { media: 3, photos: 2, videos: 1, analysis_errors: 1, sidecars: 1, duplicate_files: 1, media_bytes: 4096, available_bytes: 2500,
       album_entries: 2, album_bytes: 2000, unique_bytes: 3000, undated: 0, timeline: [{ year: 2020, months: [{ month: 1, count: 2, bytes: 2048 }, { month: 2, count: 1, bytes: 2048 }] }]
     };
   } } } },
@@ -83,6 +83,8 @@ const context = {
   await element('planner').submit({ preventDefault() {} });
   assert.equal(calls, 2);
   assert.equal(element('results').hidden, false);
+  assert.match(element('metrics').textContent, /Photos: 2.*Videos: 1/);
+  assert.match(element('metrics').textContent, /Analysis errors: 1/);
   assert.match(element('space-warning').textContent, /Not enough/);
   const [year, months] = element('years').children;
   assert.equal(year.textContent, '2020');

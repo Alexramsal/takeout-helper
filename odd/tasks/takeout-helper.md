@@ -29,6 +29,8 @@ S19. “Add cooperative pause and resume at safe copy boundaries. Use a multi-fi
 
 S20. “Add Open destination and Export report to the verified-results screen. Test in native Linux that both actions target the completed export and cannot overwrite an existing report.”
 
+S21. “Add separate photo, video, and analysis-error counts to the GUI. Verify them in native Linux with a mixed-media fixture that leaves the source unchanged and the destination empty.”
+
 ## Tasks
 - T1 | S1-S4 | inline | complete | Parser rejects `run` without `--copy` and validates required paths
 - T2a | S2,S5,S7,S8 | inline | complete | `1385d71`: read-only media inventory, sidecar filenames, SHA-256, JSON stdout
@@ -57,6 +59,8 @@ S20. “Add Open destination and Export report to the verified-results screen. T
 - T4.pause | S19 | inline | complete | Evidence L59; commit subject `feat: pause and resume desktop exports`; Risk item 4: copy boundary and asynchronous pause ordering.
 
 - T4.results | S20 | inline | complete | Evidence L62; commit subject `feat: add verified export actions`; Risk item 2: native opener and report destination boundaries.
+
+- T4.counts | S21 | inline | complete | Evidence L64–L65; commit subject `feat: show desktop analysis counts`; Risk item 3: keep shared scanner and CLI output compatible.
 
 ## Log
 L1. User request: implement the active Takeout Helper goal.
@@ -121,3 +125,6 @@ L59. Independent verification found no blockers. Four distinct probes retained: 
 L60. “Add Open destination and Export report to the verified-results screen. Test in native Linux that both actions target the completed export and cannot overwrite an existing report.”
 L61. RED: verified result actions missing in the UI fixture. GREEN: native Linux keyboard activated Open destination and the OS folder handler received the exact verified destination. Native folder picker exported a byte-identical numbered JSON and left the pre-existing report and source untouched. CLI collision case matched eec4736 in stdout, stderr, exit, and report bytes. Independent verification pending.
 L62. Independent S20 verification found no blockers. Retained probes cover paused exports, source-tree and missing-folder refusals, exact report bytes, occupied names and symlinks. Final offline suites: root 25/25, desktop 15/15, Node fixture and diff check passed. Native Linux proof and CLI differential in L61. RDD off. Rollback boundary: verified results state, folder and report actions, shared report publication return path, tests and docs.
+L63. “Add separate photo, video, and analysis-error counts to the GUI. Verify them in native Linux with a mixed-media fixture that leaves the source unchanged and the destination empty.”
+L64. RED: Node summary lacked photo/video/error labels. GREEN: desktop 16/16, root 25/25, Node fixture and locked offline Linux build passed. Native Linux displayed “Plan ready. Photos: 2. Videos: 1. Analysis errors: 1.” Six input SHA-256 checks matched, source file listing unchanged, destination empty. CLI plan/run/verify stdout, stderr, status and persisted report matched ec77ca9. Independent verification pending.
+L65. Independent verification found no blockers. Retained four S21 regression probes: metadata error boundaries and fallback, mixed-case classification, empty source, and CLI schema. Final offline suites: core/CLI 29/29, desktop 16/16, Node UI fixture and diff check passed. Native Linux and CLI baseline differential in L64. RDD off. Rollback boundary: S21 scanner counts, GUI display, fixtures and docs.

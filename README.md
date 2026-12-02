@@ -78,6 +78,8 @@ Analysis shows an indeterminate discovery phase, then the number of files checke
 
 The read-only chronological preview groups media by UTC year and month, using the same proposed destinations as the CLI planner. It counts duplicate entries and lists the number of files without a resolved date separately.
 
+The analysis summary counts photos, videos and recoverable metadata errors separately. A broken or unreadable matched JSON sidecar counts even if another date source works; absent metadata is not an error. A fatal scan failure still stops the plan and displays its error.
+
 The export options preview chronological, album-only, or combined output, including estimated media bytes and the effect of adding missing capture-date metadata to new JPEG copies. Changing an option does not rescan or write files. Estimates do not account for existing copies or filesystem overhead; changing options does not start a copy.
 
 **Copiar y verificar** opens a native confirmation showing the source, destination, layout, and metadata policy. Selecting No or closing the dialog does not write anything. After confirmation, the app uses the CLI copy engine and checks all registered destination entries against their SHA-256 hashes. The status shows copying and verification separately, without estimating a percentage. Success appears only after verification passes. A failed operation may leave completed copies and SQLite progress in place; nothing is rolled back. **Pause copy** stops before the next file or album link once the current operation finishes. It may wait for the initial scan or current file. **Resume and verify** asks for confirmation again and reuses completed copies through the SQLite manifest. Verification itself cannot be paused.

@@ -115,9 +115,9 @@ fn timeline(report: &Value, job: &Job) -> io::Result<(Vec<Value>, usize)> {
 }
 
 fn analyze(input: &Path, output: &Path, job: &Job, progress: impl FnMut(ScanProgress)) -> Result<Value, String> {
-    let report = takeout_helper::desktop_plan_with(input, output, || job.check(), progress);
+    let report = takeout_helper::desktop_plan_with_counts(input, output, || job.check(), progress);
     if job.is_cancelled() { return Ok(Value::Null) }
-    let report = report.map_err(|error| error.to_string())?;
+    let (report, counts) = report.map_err(|error| error.to_string())?;
     let output = output.canonicalize().map_err(|error| format!("Destination folder: {error}"))?;
     check_write_access(&output).map_err(|error| format!("Destination is not writable: {error}"))?;
     let available = fs2::available_space(&output).map_err(|error| format!("Cannot check free space: {error}"))?;
@@ -138,6 +138,7 @@ fn analyze(input: &Path, output: &Path, job: &Job, progress: impl FnMut(ScanProg
     }
     Ok(json!({
         "media": report["media"], "sidecars": report["sidecars"],
+        "photos": counts.photos, "videos": counts.videos, "analysis_errors": counts.analysis_errors,
         "duplicate_files": report["duplicate_files"], "media_bytes": report["media_bytes"],
         "available_bytes": available,
         "timeline": timeline, "undated": undated,
@@ -353,6 +354,24 @@ mod tests {
     struct Fixture(PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn analysis_counts_media_and_metadata_errors_without_writing() {
+        let (_root, input, output) = fresh("analysis-counts");
+        let files = [("20200102_bad.JPG", "abc"), ("20200102_bad.JPG.json", "{"),
+            ("photo.HEIC", "def"), ("clip.MOV", "ghi"), ("clip.MOV.json", r#"{"photoTakenTime":{"timestamp":"1577923200"}}"#),
+            ("notes.txt", "ignored")];
+        for (name, contents) in files { fs::write(input.join(name), contents).unwrap(); }
+        let jobs = Jobs::default();
+        let report = analyze(&input, &output, &jobs.start().unwrap(), |_| {}).unwrap();
+        assert_eq!(report["photos"], 2);
+        assert_eq!(report["videos"], 1);
+        assert_eq!(report["analysis_errors"], 1);
+        assert_eq!(report["sidecars"], 2);
+        for (name, contents) in files { assert_eq!(fs::read(input.join(name)).unwrap(), contents.as_bytes()); }
+        assert_eq!(fs::read_dir(&input).unwrap().count(), files.len());
+        assert_eq!(fs::read_dir(output).unwrap().count(), 0);
     }
 
     #[test]

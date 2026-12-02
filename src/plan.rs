@@ -13,8 +13,16 @@ pub enum ScanProgress {
     Hashing { done: usize, total: usize },
 }
 
+/// Counts collected by the desktop preview without changing the report schema.
+#[derive(Default)]
+pub struct AnalysisCounts {
+    pub photos: usize,
+    pub videos: usize,
+    pub analysis_errors: usize,
+}
+
 pub fn scan(input: &Path, output: &Path) -> io::Result<Value> {
-    scan_with(input, output, || Ok(()), |_| {})
+    scan_with(input, output, || Ok(()), |_| {}).map(|(report, _)| report)
 }
 
 pub(crate) fn scan_with(
@@ -22,7 +30,8 @@ pub(crate) fn scan_with(
     output: &Path,
     check: impl Fn() -> io::Result<()>,
     mut progress: impl FnMut(ScanProgress),
-) -> io::Result<Value> {
+) -> io::Result<(Value, AnalysisCounts)> {
+    let mut counts = AnalysisCounts::default();
     progress(ScanProgress::Discovering);
     let mut directories = vec![input.to_owned()];
     let mut media = Vec::new();
@@ -41,14 +50,17 @@ pub(crate) fn scan_with(
                     Some(extension) if extension.eq_ignore_ascii_case("json") => {
                         sidecars.insert(path);
                     }
-                    Some(extension) if is_media(extension) => media.push(path),
+                    Some(extension) => match media_kind(extension) {
+                        Some(kind) => media.push((path, kind)),
+                        None => continue,
+                    },
                     _ => {}
                 }
             }
         }
     }
     check()?;
-    media.sort();
+    media.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
     let total = media.len();
     progress(ScanProgress::Hashing { done: 0, total });
 
@@ -59,11 +71,19 @@ pub(crate) fn scan_with(
     let mut media_bytes = 0;
     let mut duplicate_files = 0;
     let mut unpaired_media = 0;
-    for path in media {
+    for (path, kind) in media {
+        match kind {
+            MediaKind::Photo => counts.photos += 1,
+            MediaKind::Video => counts.videos += 1,
+        }
         check()?;
         let relative = report_path(input, &path)?;
         let matched_sidecar = find_sidecar(&path, &sidecars);
         let (mut capture_timestamp, mut capture_status) = capture_time(matched_sidecar.map(PathBuf::as_path));
+        // Fallback dates must not hide a malformed or unreadable matched sidecar.
+        if matches!(capture_status, "unreadable_sidecar" | "oversized_sidecar" | "invalid_sidecar" | "invalid_timestamp") {
+            counts.analysis_errors += 1;
+        }
         let filename = relative.rsplit('/').next().expect("media path has a filename");
         if capture_timestamp.is_none() {
             if let Some((timestamp, source)) = crate::capture::fallback(&path, filename) {
@@ -108,7 +128,7 @@ pub(crate) fn scan_with(
     }
     check()?;
 
-    Ok(json!({
+    Ok((json!({
         "input": input.to_string_lossy(),
         "output": output.to_string_lossy(),
         "media": files.len(),
@@ -117,7 +137,7 @@ pub(crate) fn scan_with(
         "duplicate_files": duplicate_files,
         "unpaired_media": unpaired_media,
         "files": files,
-    }))
+    }), counts))
 }
 
 pub fn write_report(mut writer: impl Write, report: &Value) -> io::Result<()> {
@@ -245,12 +265,15 @@ fn report_path(input: &Path, path: &Path) -> io::Result<String> {
         .map(|parts| parts.join("/"))
 }
 
-fn is_media(extension: &str) -> bool {
-    matches!(
-        extension.to_ascii_lowercase().as_str(),
+enum MediaKind { Photo, Video }
+
+fn media_kind(extension: &str) -> Option<MediaKind> {
+    match extension.to_ascii_lowercase().as_str() {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "heif" | "avif" | "bmp" | "tif" | "tiff"
-            | "dng" | "mp4" | "mov" | "avi" | "mkv" | "m4v" | "webm" | "3gp" | "mts" | "mpg" | "mpeg"
-    )
+        | "dng" => Some(MediaKind::Photo),
+        "mp4" | "mov" | "avi" | "mkv" | "m4v" | "webm" | "3gp" | "mts" | "mpg" | "mpeg" => Some(MediaKind::Video),
+        _ => None,
+    }
 }
 
 pub(crate) fn hash_file(path: &Path) -> io::Result<(String, u64)> {

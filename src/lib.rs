@@ -20,6 +20,16 @@ pub fn desktop_plan_with(
     check: impl Fn() -> io::Result<()>,
     progress: impl FnMut(plan::ScanProgress),
 ) -> io::Result<serde_json::Value> {
+    desktop_plan_with_counts(input, output, check, progress).map(|(report, _)| report)
+}
+
+/// Plan with the photo, video and recoverable metadata error counts used by the desktop preview.
+pub fn desktop_plan_with_counts(
+    input: &Path,
+    output: &Path,
+    check: impl Fn() -> io::Result<()>,
+    progress: impl FnMut(plan::ScanProgress),
+) -> io::Result<(serde_json::Value, plan::AnalysisCounts)> {
     check()?;
     fn directory(path: &Path, label: &str) -> io::Result<std::path::PathBuf> {
         let check = || -> io::Result<_> {
