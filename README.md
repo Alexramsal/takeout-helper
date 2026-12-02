@@ -1,12 +1,30 @@
 # Takeout Helper
 
-Goal: Cross-platform Rust tool that transforms Google Photos Takeout archives into an organized photo library while preserving metadata, detecting duplicates, and resuming safely.
+Takeout Helper organizes Google Photos Takeout into a local photo library. Use the desktop app to import one or more ZIP files, or use the Rust CLI with an extracted folder. Preview your library before copying, organize by capture date or album, and verify exported files with SHA-256.
 
-Safety: Plan-only by default. Copy is explicit. Never overwrite or move source files without explicit confirmation.
+No account, cloud service, or telemetry. The app does not modify the source ZIPs or media, and it does not overwrite existing destination files. A separate confirmation starts desktop export.
+
+## Beta status
+
+| Platform | Evidence |
+| --- | --- |
+| Linux | Native Tauri workflow verified with keyboard-only ZIP selection, preview, export confirmation, and SHA-256 verification. |
+| macOS | Native desktop workflow and distribution not yet verified for this beta. |
+| Windows | Native desktop workflow and distribution not yet verified for this beta. |
+
+Older CI runs built and tested earlier revisions on all three platforms. They do not establish native GUI or packaging support for this beta. See [beta testing](docs/beta-testing.md) for what to test. No signed installer is provided.
+
+## Quick start
+
+1. Open Takeout Helper and choose the ZIP parts or an already extracted folder.
+2. Select a separate library destination. For ZIPs, review the parts and available working space before starting extraction.
+3. Review the date and album layout, then confirm **Copy and verify**. Keep the originals and review the result before relying on the new library.
+
+To build locally, see [desktop setup](#desktop-planner-tauri-2). To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under [Apache 2.0](LICENSE).
 
 ## Read-only plan
 
-Point `plan` at an extracted Takeout folder. It inventories supported photo and video filenames, matches adjacent `<file>.json` or `<file>.supplemental-metadata.json` sidecars, and groups byte-identical media by SHA-256. `media_bytes` is the total before deduplication. For a matching sidecar, the report reads `photoTakenTime.timestamp` as Unix seconds. Missing, unreadable, oversized and invalid data produce a `null` timestamp and an explanatory `capture_status`. Other date sources are not yet used.
+Point `plan` at an extracted Takeout folder. It inventories supported photo and video filenames, matches adjacent `<file>.json` or `<file>.supplemental-metadata.json` sidecars, and groups byte-identical media by SHA-256. `media_bytes` is the total before deduplication. For a matching sidecar, the report reads `photoTakenTime.timestamp` as Unix seconds. Missing, unreadable, oversized and invalid data produce a `null` timestamp and an explanatory `capture_status`. Other date sources can supply a fallback.
 
 Each `proposed_destination` is relative to the selected output directory. With a resolved capture timestamp, the format is `YYYY/MM/YYYY-MM-DD_HH-MM-SS_<filename>` in UTC. Otherwise it is `date-unknown/<filename>`. `proposed_album_destination` previews `Albums/<album>/<filename>` from the first folder under `Google Photos/` (or under the selected folder if it is already the photos root). Loose files and recognized annual buckets (`Photos from YYYY`, `Fotos de YYYY`, `YYYY`) have no album destination.
 
@@ -96,4 +114,4 @@ RUSTC=rustc-1.97 cargo-1.97 build --manifest-path desktop/Cargo.toml --locked
 ./desktop/target/debug/takeout-helper-desktop
 ```
 
-Once dependencies are cached, add `--offline` to build without network access. The executable itself does not need Rust, but needs the platform's WebView runtime. Installers are not included yet.
+Once dependencies are cached, add `--offline` to build without network access. The executable does not need Rust at runtime, but it does need the platform’s WebView runtime. Installers are not included.
