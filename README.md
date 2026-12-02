@@ -72,7 +72,10 @@ Stop any active copy before verifying. The command opens the existing manifest i
 
 ## Desktop planner (Tauri 2)
 
-The first screen opens an offline folder picker for an extracted Takeout and an existing destination. Use Tab to move between controls and Enter or Space to activate them. **Analyze folders** uses the same Rust planner as the CLI. It checks access without creating a test file and compares the media bytes with the destination filesystem's available bytes. This is an estimate, not a guarantee of space for an export. The screen does not copy files.
+The first screen offers **Choose ZIP files** for one or more Google Photos Takeout ZIP files or **Use extracted folder** for the original folder workflow. Choose an existing library destination in either case. Use Tab to move between controls and Enter or Space to activate them. **Analyze folders** uses the same Rust planner as the CLI. It checks access without creating a test file and compares the media bytes with the destination filesystem's available bytes. This is an estimate, not a guarantee of space for an export. The screen does not copy files.
+
+
+ZIP preflight lists the selected parts and compares the uncompressed Google Photos data with available working space. Gaps in recognizable numbering are warnings, not proof of completeness. **Extract and analyze** combines Google Photos files and metadata in a private local working folder, rejecting unsafe paths and conflicting entries. It does not modify the ZIPs or write to the library destination. Cancelled or failed extraction does not produce a preview. The reviewed working files remain available for copy, pause, and resume while the app stays open; reopening the app does not restore a ZIP import.
 
 Analysis shows an indeterminate discovery phase, then the number of files checked. **Cancel analysis** stops the scan cooperatively, including between read chunks while hashing. An in-flight filesystem call must return first. After cancellation, analyze the same folders again to start fresh. The discovery animation is suppressed when reduced motion is enabled.
 

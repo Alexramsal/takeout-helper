@@ -16,9 +16,21 @@
     <p>Choose your extracted Google Takeout folder and an existing destination. Planning never creates or changes files.</p>
   </header>
   <form id="planner" aria-label="Library folders">
+    <section class="panel" aria-labelledby="archive-title">
+      <h2 id="archive-title">Open your Takeout</h2>
+      <p>Choose one or more Google Photos Takeout ZIP files, or use a folder that is already extracted.</p>
+      <button type="button" id="choose-archives">Choose ZIP files</button>
+    </section>
+    <section id="archive-review" class="panel" aria-labelledby="archive-review-title" hidden>
+      <h2 id="archive-review-title">Check your archive parts</h2>
+      <ul id="archive-parts"></ul>
+      <p id="archive-warning"></p>
+      <p id="archive-space"></p>
+      <p>The estimate covers the working folder only. Library space is checked after analysis.</p>
+    </section>
     <div class="folder">
       <div><h2>01 / Takeout source</h2><p id="source-path">No folder selected</p></div>
-      <button type="button" id="source" aria-describedby="source-path">Choose source folder</button>
+      <button type="button" id="source" aria-describedby="source-path">Use extracted folder</button>
     </div>
     <div class="folder">
       <div><h2>02 / Library destination</h2><p id="destination-path">No folder selected</p></div>
@@ -27,6 +39,10 @@
     <button id="analyze" type="submit" disabled>Analyze folders</button>
   </form>
   <button id="cancel" type="button" disabled hidden>Cancel analysis</button>
+  <div id="extract-progress" class="phase-grid panel" hidden>
+    <div><p>Extract · In progress</p><div class="track active" aria-hidden="true"></div></div>
+    <div><p>Analyze · Pending</p><div class="track" aria-hidden="true"></div></div>
+  </div>
   <div id="scan" hidden>
     <label for="scan-progress" id="scan-label">Analysis progress</label>
     <progress id="scan-progress"></progress>

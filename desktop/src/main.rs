@@ -3,6 +3,7 @@
 use serde_json::{json, Value};
 use std::{io, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicU8, Ordering}}};
 use takeout_helper::{copy::CopyBoundary, plan::ScanProgress};
+mod takeout_zip;
 
 const IDLE: u8 = 0;
 const RUNNING: u8 = 1;
@@ -146,27 +147,76 @@ fn analyze(input: &Path, output: &Path, job: &Job, progress: impl FnMut(ScanProg
     }))
 }
 
+#[derive(Default)]
+struct ImportedArchives(Arc<Mutex<Option<tempfile::TempDir>>>);
+
 #[tauri::command]
-async fn preview(input: String, output: String, jobs: tauri::State<'_, Jobs>, progress: tauri::ipc::Channel<Value>) -> Result<Value, String> {
+async fn inspect_archives(archives: Vec<PathBuf>, jobs: tauri::State<'_, Jobs>) -> Result<Value, String> {
+    let job = jobs.start()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let set = takeout_zip::ArchiveSet::open(&archives, || job.check()).map_err(|error| error.to_string())?;
+        let available = fs2::available_space(std::env::temp_dir()).map_err(|error| error.to_string())?;
+        let parts: Vec<_> = set.parts.iter().map(|(name, bytes)| json!({"name": name, "bytes": bytes})).collect();
+        Ok(json!({"parts": parts, "bytes": set.bytes, "available_bytes": available}))
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn preview_archives(
+    archives: Vec<PathBuf>, output: PathBuf, jobs: tauri::State<'_, Jobs>,
+    imported: tauri::State<'_, ImportedArchives>, progress: tauri::ipc::Channel<Value>,
+) -> Result<Value, String> {
+    if !output.is_absolute() { return Err("Choose an absolute destination folder".into()); }
+    let job = jobs.start()?;
+    let imported = Arc::clone(&imported.0);
+    tauri::async_runtime::spawn_blocking(move || {
+        // Only a successful analysis retains a work directory for the export and its pause/resume flow.
+        imported.lock().map_err(|_| "Cannot access the working folder")?.take();
+        let result = (|| {
+            check_write_access(&output).map_err(|error| format!("Destination is not writable: {error}"))?;
+            let set = takeout_zip::ArchiveSet::open(&archives, || job.check()).map_err(|error| error.to_string())?;
+            let _ = progress.send(json!({"phase": "extracting"}));
+            let work = set.extract(&output, || job.check()).map_err(|error| format!("Cannot extract ZIP files: {error}"))?;
+            let source = work.path().join("Google Photos");
+            let plan = analyze(&source, &output, &job, scan_updates(&progress))?;
+            job.check().map_err(|error| error.to_string())?;
+            *imported.lock().map_err(|_| "Cannot access the working folder")? = Some(work);
+            Ok(json!({"source": source, "plan": plan}))
+        })();
+        if job.is_cancelled() {
+            imported.lock().map_err(|_| "Cannot access the working folder")?.take();
+            Ok(Value::Null)
+        } else { result }
+    }).await.map_err(|error| error.to_string())?
+}
+
+fn scan_updates(progress: &tauri::ipc::Channel<Value>) -> impl FnMut(ScanProgress) + '_ {
+    let mut last_update = None;
+    move |event| {
+        let now = std::time::Instant::now();
+        let data = match event {
+            ScanProgress::Discovering => json!({"phase": "discovering"}),
+            ScanProgress::Hashing { done, total } => {
+                if done != 0 && done != total
+                    && last_update.is_some_and(|last| now.duration_since(last).as_millis() < 150) { return }
+                json!({"phase": "hashing", "done": done, "total": total})
+            }
+        };
+        last_update = Some(now);
+        let _ = progress.send(data);
+    }
+}
+
+#[tauri::command]
+async fn preview(input: String, output: String, jobs: tauri::State<'_, Jobs>, imported: tauri::State<'_, ImportedArchives>, progress: tauri::ipc::Channel<Value>) -> Result<Value, String> {
     if !Path::new(&input).is_absolute() || !Path::new(&output).is_absolute() {
         return Err("Choose two absolute folder paths".into());
     }
     let job = jobs.start()?;
+    let imported = Arc::clone(&imported.0);
     tauri::async_runtime::spawn_blocking(move || {
-        let mut last_update = None;
-        let result = analyze(Path::new(&input), Path::new(&output), &job, |event| {
-            let now = std::time::Instant::now();
-            let data = match event {
-                ScanProgress::Discovering => json!({"phase": "discovering"}),
-                ScanProgress::Hashing { done, total } => {
-                    if done != 0 && done != total
-                        && last_update.is_some_and(|last| now.duration_since(last).as_millis() < 150) { return }
-                    json!({"phase": "hashing", "done": done, "total": total})
-                }
-            };
-            last_update = Some(now);
-            let _ = progress.send(data);
-        });
+        let result = analyze(Path::new(&input), Path::new(&output), &job, scan_updates(&progress));
+        imported.lock().map_err(|_| "Cannot access the working folder")?.take();
         if job.is_cancelled() { Ok(Value::Null) } else { result }
     }).await.map_err(|error| format!("Cannot complete plan: {error}"))?
 }
@@ -341,7 +391,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Jobs::default())
         .manage(Results::default())
-        .invoke_handler(tauri::generate_handler![preview, cancel_preview, copy_and_verify, pause_export, open_destination, export_report])
+        .manage(ImportedArchives::default())
+        .invoke_handler(tauri::generate_handler![inspect_archives, preview_archives, preview, cancel_preview, copy_and_verify, pause_export, open_destination, export_report])
         .run(tauri::generate_context!())
         .expect("Cannot start Takeout Helper");
 }
