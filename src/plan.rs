@@ -207,15 +207,22 @@ fn is_year_bucket(folder: &str) -> bool {
         .any(|year| year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// Comparable key for two destination paths that may name the same file on a
+/// case-insensitive, normalization-insensitive filesystem (APFS, HFS+, NTFS).
+pub(crate) fn collision_key(path: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    path.nfc().collect::<String>().to_lowercase()
+}
+
 pub(crate) fn unique_destination(path: String, sha256: &str, occupied: &mut HashSet<String>) -> String {
-    if occupied.insert(path.to_lowercase()) {
+    if occupied.insert(collision_key(&path)) {
         return path;
     }
     let (stem, extension) = path.rsplit_once('.').expect("media path has an extension");
     let hash = &sha256[..8];
     let mut candidate = format!("{stem}-{hash}.{extension}");
     let mut index = 2;
-    while !occupied.insert(candidate.to_lowercase()) {
+    while !occupied.insert(collision_key(&candidate)) {
         candidate = format!("{stem}-{hash}-{index}.{extension}");
         index += 1;
     }

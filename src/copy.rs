@@ -221,7 +221,7 @@ fn date_rank(item: &Value) -> u8 {
 }
 
 fn occupied_paths(registered: &[manifest::RegisteredCopy]) -> HashSet<String> {
-    registered.iter().map(|row| row.destination.to_lowercase()).collect()
+    registered.iter().map(|row| plan::collision_key(&row.destination)).collect()
 }
 
 fn fresh_destination(item: &Value, occupied: &mut HashSet<String>) -> String {
