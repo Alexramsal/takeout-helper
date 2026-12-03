@@ -1,12 +1,22 @@
-# Takeout Helper
+<p align="center">
+  <img src="desktop/icons/icon.png" width="96" height="96" alt="">
+</p>
 
-Restore capture dates and organize Google Photos Takeout into a verified library on your own disk. The app runs offline, needs no account, and never modifies your originals or replaces exported files.
+<h1 align="center">Takeout Helper</h1>
+
+<p align="center">Restore capture dates and organize Google Photos Takeout into a verified library on your own disk.</p>
+
+<p align="center">
+  <a href="https://github.com/Alexramsal/takeout-helper/releases"><img src="https://img.shields.io/badge/downloads-GitHub%20Releases-0969da" alt="Downloads on GitHub Releases"></a>
+  <a href="https://github.com/Alexramsal/takeout-helper/actions/workflows/native.yml"><img src="https://github.com/Alexramsal/takeout-helper/actions/workflows/native.yml/badge.svg?branch=main" alt="Native CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-555" alt="Apache 2.0 license"></a>
+</p>
+
+**Offline. No account. Originals stay untouched.** Preview your library by date or album, then export without overwriting existing files. Takeout Helper verifies exported files with SHA‑256.
 
 ## Download
 
-[Public releases](https://github.com/Alexramsal/takeout-helper-public/releases) · [Initial Linux beta](https://github.com/Alexramsal/takeout-helper-public/releases/tag/v0.1.0-beta.1)
-
-The initial Linux beta predates the current source. Check the release notes for available platforms, formats, and system requirements before downloading.
+**[Browse releases](https://github.com/Alexramsal/takeout-helper/releases)** for downloads and system requirements. The [first Linux beta](https://github.com/Alexramsal/takeout-helper/releases/tag/v0.1.0-beta.1) predates the current source.
 
 ## Quick start
 
