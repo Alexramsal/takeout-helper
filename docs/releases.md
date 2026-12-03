@@ -2,11 +2,33 @@
 
 Users download the package for their operating system. They do not need Rust, Node.js, or the source repository.
 
+## Download
+
 | Platform | Download | Runtime and trust |
 | --- | --- | --- |
 | Ubuntu x64 | `Takeout-Helper-Ubuntu-x64.AppImage` | Uses compatible WebKitGTK 4.1 and FUSE on the host. Mark executable once if needed. |
 | Windows x64 | `Takeout-Helper-Windows-x64.exe` | Uses the system Microsoft Edge WebView2 Runtime. An unsigned build may trigger SmartScreen. |
 | macOS Intel and Apple Silicon | `Takeout-Helper-macOS-universal.zip` | Extract and open `Takeout Helper.app`. The ad-hoc signature is not Developer ID signing or notarization; Gatekeeper can block downloaded builds. |
+
+## Verify downloads
+
+GitHub automatically scans release files for malware. After download, verify integrity with:
+
+```bash
+# Linux/macOS
+sha256sum -c Takeout-Helper-Ubuntu-x64.AppImage.sha256
+shasum -a 256 -c Takeout-Helper-Windows-x64.exe.sha256
+shasum -a 256 -c Takeout-Helper-macOS-universal.zip.sha256
+
+# Windows PowerShell
+Get-FileHash Takeout-Helper-Windows-x64.exe -Algorithm SHA256
+```
+
+Or verify with GPG signatures (when provided):
+
+```bash
+gpg --verify Takeout-Helper-Ubuntu-x64.AppImage.asc Takeout-Helper-Ubuntu-x64.AppImage
+```
 
 ## Build candidates
 
