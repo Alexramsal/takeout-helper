@@ -32,7 +32,7 @@ gpg --verify Takeout-Helper-Ubuntu-x64.AppImage.asc Takeout-Helper-Ubuntu-x64.Ap
 
 ## Build candidates
 
-Run **Desktop release candidates** on GitHub Actions for the intended public source revision. It builds and uploads the macOS and Windows candidates without creating a release. The macOS package verifies both architectures and its local ad-hoc signature.
+Run **Desktop release candidates** on GitHub Actions for the intended public source revision. It builds and uploads Ubuntu, macOS, and Windows candidates without creating a release. The Ubuntu job downloads the AppImage from `v0.1.0-beta.2` and checks its pinned SHA-256 before executing it to read the runtime offset. The new package reuses only the runtime bytes, not the previous application's payload. The macOS package verifies both architectures and its local ad-hoc signature.
 
 On an Ubuntu x64 build host with Rust 1.97, Tauri build prerequisites, `squashfs-tools`, and `desktop-file-utils` installed:
 
