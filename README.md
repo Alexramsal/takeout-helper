@@ -16,7 +16,9 @@
 
 ## Download
 
-**[Browse releases](https://github.com/Alexramsal/takeout-helper/releases)** for downloads and system requirements. The [first Linux beta](https://github.com/Alexramsal/takeout-helper/releases/tag/v0.1.0-beta.1) predates the current source.
+**[Latest release: 0.1.0 Beta 2](https://github.com/Alexramsal/takeout-helper/releases/tag/v0.1.0-beta.2)** — Ubuntu x64 AppImage, Windows x64 executable, and a universal macOS app. See the [release notes](https://github.com/Alexramsal/takeout-helper/releases/tag/v0.1.0-beta.2) for system requirements and trust warnings.
+
+[Browse all releases](https://github.com/Alexramsal/takeout-helper/releases)
 
 ## Quick start
 
