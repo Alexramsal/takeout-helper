@@ -273,7 +273,7 @@ mod tests {
         let mut updates = Vec::new();
         let work = set.extract(&out, || Ok(()), |event| {
             updates.push((event.done, event.total, event.files_done, event.files_total));
-            assert_eq!(event.working_folder.parent(), out.parent());
+            assert_eq!(event.working_folder.parent(), out.canonicalize().unwrap().parent());
         }).unwrap();
         assert_eq!(updates.first(), Some(&(0, 50, 0, 2)));
         assert_eq!(updates.last(), Some(&(50, 50, 2, 2)));
