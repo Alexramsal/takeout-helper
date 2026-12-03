@@ -16,7 +16,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$work/Icon.iconset" di
 exe="$app/Contents/MacOS/Takeout Helper"
 lipo -create "$CARGO_TARGET_DIR/$arm/release/takeout-helper-desktop" \
     "$CARGO_TARGET_DIR/$intel/release/takeout-helper-desktop" -output "$exe"
-lipo -verify_arch arm64 x86_64 "$exe"
+lipo "$exe" -verify_arch arm64 x86_64
 for size in 16 32 128 256 512; do
     sips -z "$size" "$size" desktop/icons/icon.png --out "$work/Icon.iconset/icon_${size}x${size}.png" >/dev/null
     double=$((size * 2))
