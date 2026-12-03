@@ -40,8 +40,15 @@
 <main id="content" class="wrap">
   <section class="hero" aria-labelledby="headline"><div>
     <p class="kicker">Offline desktop app</p>
-    <h1 id="headline">Put your Google Photos Takeout back in order.</h1>
-    <p class="lede">Recover capture dates from Google Takeout metadata. Preview your photo and video library, then organize copies by year and month, by album, or both.</p>
+    <h1 id="headline">Recover capture dates from Google Photos Takeout.</h1>
+    <p class="lede">Use the JSON metadata included in your export to organize copies by date or album. Runs offline and keeps your originals intact.</p>
+    <figure class="date-example" aria-labelledby="sample-caption">
+      <figcaption id="sample-caption"><code>IMG_0412.jpg</code><span>Sample photo</span></figcaption>
+      <dl>
+        <div><dt>Before</dt><dd>No embedded capture date</dd></div>
+        <div><dt>Recovered from Takeout JSON</dt><dd><time datetime="2024-08-17T11:15:00Z">August 17, 2024</time></dd></div>
+      </dl>
+    </figure>
     <div class="buttons"><a class="button primary" href="#download">Download Takeout Helper ↓</a><a class="button secondary" href="#demo">Try the demo ↗</a></div>
   </div>
   <div class="demo" id="demo" data-demo role="region" aria-label="Interactive app demo">
@@ -53,7 +60,7 @@
         <p class="explanation">Explore the workflow with sample files. The browser never opens or uploads your photos.</p>
         <div class="demo-box"><strong>01 / Takeout source</strong><code>takeout-demo-001.zip</code><code>takeout-demo-002.zip</code></div>
         <div class="demo-box"><strong>02 / Library destination</strong><code>Organized Photos/</code></div>
-        <div class="demo-actions"><button type="button" class="demo-primary" data-next="review" data-enhance hidden>Analyze sample folders</button></div>
+        <div class="demo-actions"><button type="button" class="demo-primary" data-next="review" data-enhance hidden>Try with sample files</button></div>
       </section>
       <section data-step="review" aria-labelledby="review-title" hidden>
         <h2 tabindex="-1" id="review-title">Plan summary</h2>
@@ -67,19 +74,19 @@
       </section>
       <section data-step="export" aria-labelledby="export-title" hidden>
         <h2 tabindex="-1" id="export-title">Library verified</h2>
-        <p class="explanation">Simulated result. The desktop app compares SHA‑256 hashes after copying.</p>
-        <div class="demo-box demo-result"><strong>Copy complete</strong><progress value="1" max="1" aria-label="Copy complete"></progress><strong>SHA‑256 verification complete</strong><progress value="1" max="1" aria-label="Verification complete"></progress></div>
-        <div class="demo-actions"><button type="button" class="demo-primary" data-next="prepare" data-reset>Restart demo</button></div>
+        <p class="explanation">Simulated result. The desktop app leaves your originals untouched and checks that every exported file matches what it expected to save.</p>
+        <div class="demo-box demo-result"><strong>Copy complete</strong><progress value="1" max="1" aria-label="Copy complete"></progress><strong>Exported files checked (SHA‑256)</strong><progress value="1" max="1" aria-label="Verification complete"></progress></div>
+        <div class="demo-actions demo-finish"><button type="button" data-next="prepare" data-reset>Restart demo</button><a class="button primary demo-download" href="#download">Choose your download ↓</a></div>
       </section>
     </div>
     <noscript><p class="demo-noscript">Enable JavaScript to try the interactive preview. Downloads and documentation work without it.</p></noscript>
   </div></section>
   <div class="strip segment"><span>Files stay on your disk</span><span>Originals stay untouched</span><span>SHA‑256 verification</span><span>Apache 2.0</span></div>
-  <section class="section" id="download"><p class="segment">Download · 0.1.0 Beta 2</p><h2>Choose your operating system</h2>
-    <div class="cards"><article class="card"><span class="segment numero">01</span><h3>Windows</h3><p>Windows x64. Requires Microsoft Edge WebView2 Runtime.</p><a href="https://github.com/Alexramsal/takeout-helper/releases/download/v0.1.0-beta.2/Takeout-Helper-Windows-x64.exe">Download Windows ↓</a></article>
-<article class="card"><span class="segment numero">02</span><h3>macOS</h3><p>Universal app for Intel and Apple Silicon. Extract the ZIP before opening the app.</p><a href="https://github.com/Alexramsal/takeout-helper/releases/download/v0.1.0-beta.2/Takeout-Helper-macOS-universal.zip">Download macOS ↓</a></article>
+  <section class="section" id="download" tabindex="-1"><p class="segment">Download · 0.1.0 Beta 2</p><h2>Choose your operating system</h2>
+    <div class="cards"><article class="card"><span class="segment numero">01</span><h3>Windows</h3><p>Windows x64. Requires Microsoft Edge WebView2 Runtime.</p><p class="platform-note">Unsigned beta. Windows may show a SmartScreen warning.</p><a href="https://github.com/Alexramsal/takeout-helper/releases/download/v0.1.0-beta.2/Takeout-Helper-Windows-x64.exe">Download Windows ↓</a></article>
+<article class="card"><span class="segment numero">02</span><h3>macOS</h3><p>Universal app for Intel and Apple Silicon. Extract the ZIP before opening the app.</p><p class="platform-note">Beta without a trusted publisher signature. macOS may show a Gatekeeper warning.</p><a href="https://github.com/Alexramsal/takeout-helper/releases/download/v0.1.0-beta.2/Takeout-Helper-macOS-universal.zip">Download macOS ↓</a></article>
 <article class="card"><span class="segment numero">03</span><h3>Linux</h3><p>Ubuntu x64 AppImage. Requires WebKitGTK 4.1 and FUSE.</p><a href="https://github.com/Alexramsal/takeout-helper/releases/download/v0.1.0-beta.2/Takeout-Helper-Ubuntu-x64.AppImage">Download Linux ↓</a></article></div>
-    <p class="note">Windows may show SmartScreen and macOS may show a Gatekeeper warning. The builds are not signed with a trusted publisher certificate. <a href="https://github.com/Alexramsal/takeout-helper/releases/tag/v0.1.0-beta.2">Release notes and SHA‑256 files</a> · <a href="https://github.com/Alexramsal/takeout-helper/releases">All releases</a></p>
+    <p class="note">Beta builds for all platforms. <a href="https://github.com/Alexramsal/takeout-helper/releases/tag/v0.1.0-beta.2">Release notes and SHA‑256 files</a> · <a href="https://github.com/Alexramsal/takeout-helper/releases">All releases</a></p>
   </section>
   <section class="section faq" id="faq"><div class="faqintro"><p class="segment">FAQ</p><h2>Before you import your photos</h2><p>The desktop guide covers ZIP imports, preview, export and verification in more detail.</p></div><div class="answers"><div class="qa"><h3>What is Takeout Helper?</h3><p>A free, open-source desktop app that organizes a Google Photos Takeout export and verifies the copied files. It works offline and does not ask for a Google account.</p></div>
 <div class="qa"><h3>Do I have to unzip my Google Takeout download first?</h3><p>No. Select all ZIP parts from the same Google Photos Takeout export together, or point the app to a folder you already extracted.</p></div>
