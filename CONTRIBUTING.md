@@ -24,6 +24,10 @@ The core and desktop crates have separate lockfiles. After fetching dependencies
 
 For user-visible changes, add a regression test when possible. Keep fixes focused and describe how you verified them. Headless checks do not replace native dialog, focus, and accessibility testing; see the [beta checklist](docs/beta-testing.md).
 
+## Package a release
+
+See the [desktop release guide](docs/releases.md) for native builds, checksums, and publication checks.
+
 ## Report an issue
 
 Include the version or commit, operating system and architecture, source mode (ZIP or extracted folder), and exact steps. Include expected and actual behavior and whether the destination stayed unchanged. Use a minimal synthetic reproduction whenever possible. Do not post credentials, private paths, or personal media.

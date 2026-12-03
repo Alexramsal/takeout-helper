@@ -17,6 +17,23 @@ const markup = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 assert.match(markup, /id="workflow"/);
 assert.match(markup, /class="review-columns"/);
 assert.doesNotMatch(markup, /Copiar y verificar/);
+assert.doesNotMatch(markup, /aurora/i);
+assert.equal(fs.existsSync(path.join(root, 'aurora.js')), false);
+const css = fs.readFileSync(path.join(root, 'style.css'), 'utf8');
+assert.match(css, /prefers-reduced-motion: no-preference[\s\S]*animation: step-arrive/);
+assert.match(markup, /<div id="ambient-background" aria-hidden="true"><\/div>/);
+assert.doesNotMatch(markup, /<canvas\b|shader\.js/i);
+assert.equal(fs.existsSync(path.join(root, 'shader.js')), false);
+assert.match(css, /#ambient-background::before\s*\{[^}]*radial-gradient/);
+assert.match(css, /prefers-reduced-motion: no-preference[\s\S]*animation: ambient-orbit/);
+assert.match(css, /--progress-stripes:\s*repeating-linear-gradient\(-45deg,[^;]*var\(--blue\)[^;]*var\(--red\)[^;]*var\(--yellow\)[^;]*var\(--green\)[^;]*\) no-repeat;/);
+assert.match(css, /@keyframes progress-helix\s*\{\s*to\s*\{\s*--progress-offset: 24px;/);
+for (const fill of ['::-webkit-progress-value', '::-moz-progress-bar', ':indeterminate']) {
+  assert.ok(css.includes(`progress${fill} { background: var(--progress-stripes); }`));
+}
+assert.match(css, /@media \(forced-colors: none\) and \(prefers-reduced-motion: no-preference\)\s*\{\s*progress\s*\{\s*animation: progress-helix/);
+assert.match(css, /@media \(prefers-reduced-motion: no-preference\)\s*\{[\s\S]*?\.pinwheel:hover\s*\{\s*animation: pinwheel-spin 2\.4s linear infinite;/);
+assert.match(css, /prefers-reduced-motion: reduce/);
 const dialogs = [null, '/fixture/source', '/fixture/destination'];
 let calls = 0;
 let reject = false;
@@ -28,10 +45,14 @@ let finishPause;
 let pauseCalls = 0;
 const resultActions = [];
 const controls = [{}, {}, {}];
+let acceptCancel = false;
+let cancelPrompts = 0;
 const context = {
   document: { getElementById: element, createElement: node, querySelectorAll: () => controls },
-  window: { __TAURI__: { dialog: { open: async () => dialogs.shift() }, core: { Channel: class {}, invoke: async (name, args) => {
-    if (name === 'cancel_preview') { cancelCalls++; finish(null); return; }
+  window: { __TAURI__: { dialog: { open: async () => dialogs.shift(), confirm: async message => {
+    assert.match(message, /original/i); cancelPrompts++; return acceptCancel;
+  } }, core: { Channel: class {}, invoke: async (name, args) => {
+    if (name === 'cancel_preview') { cancelCalls++; finish(null); return true; }
     if (name === 'pause_export') { pauseCalls++; finishPause({ paused: true }); return true; }
     if (name === 'open_destination' || name === 'export_report') {
       resultActions.push([name, args]);
@@ -45,15 +66,18 @@ const context = {
       exportCalls++;
       notifyExport = args.progress.onmessage;
       if (exportCalls === 1) return null;
-      args.progress.onmessage('copying');
+      args.progress.onmessage({ phase: 'copying', done: 2, total: 4 });
+      assert.equal(element('copy-track').value, 2);
+      assert.equal(element('copy-track').max, 4);
       assert.equal(element('export-progress').hidden, false);
       assert.match(element('status').textContent, /^Copying/);
-      assert.equal(element('copy-phase').textContent, 'Copy · In progress');
+      assert.equal(element('copy-phase').textContent, 'Copy · 2 of 4 entries processed');
       if (exportCalls === 4) return new Promise(resolve => { finishPause = resolve; });
-      args.progress.onmessage('verifying');
+      args.progress.onmessage({ phase: 'verifying', done: 1, total: 4 });
+      assert.equal(element('verify-track').value, 1);
       assert.match(element('status').textContent, /^Verifying/);
       assert.equal(element('copy-phase').textContent, 'Copy · Complete');
-      assert.equal(element('verify-phase').textContent, 'Verify SHA-256 · In progress');
+      assert.equal(element('verify-phase').textContent, 'Verify SHA-256 · 1 of 4 entries checked');
       assert.doesNotMatch(element('status').textContent, /entries verified/);
       if (exportCalls === 3) throw 'Export finished, but verification found issues';
       return { copied: 2, reused: exportCalls === 5 ? 1 : 0, verified: 4 };
@@ -83,6 +107,11 @@ const context = {
   assert.equal(element('analyze').disabled, true);
   assert.equal(element('scan-progress').value, 2);
   await element('cancel').click();
+  assert.equal(cancelPrompts, 1);
+  assert.equal(cancelCalls, 0);
+  assert.equal(element('cancel').disabled, false);
+  acceptCancel = true;
+  await element('cancel').click();
   await running;
   assert.equal(cancelCalls, 1);
   assert.match(element('status').textContent, /cancelled/);
@@ -90,7 +119,8 @@ const context = {
   await element('planner').submit({ preventDefault() {} });
   assert.equal(calls, 2);
   assert.equal(element('results').hidden, false);
-  assert.match(element('metrics').textContent, /Photos: 2.*Videos: 1/);
+  assert.equal(element('ambient-background')['data-state'], 'review');
+  assert.deepEqual(['photos', 'videos', 'sidecars', 'duplicates'].map(key => element(`summary-${key}`).textContent), ['2', '1', '1', '1']);
   assert.match(element('metrics').textContent, /Analysis errors: 1/);
   assert.match(element('space-warning').textContent, /Not enough/);
   const [year, months] = element('years').children;

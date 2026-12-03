@@ -31,8 +31,8 @@ impl Jobs {
         self.0.compare_exchange(COPYING, PAUSE_REQUESTED, Ordering::Relaxed, Ordering::Relaxed).is_ok()
     }
 
-    fn cancel(&self) {
-        let _ = self.0.compare_exchange(RUNNING, CANCELLED, Ordering::Relaxed, Ordering::Relaxed);
+    fn cancel(&self) -> bool {
+        self.0.compare_exchange(RUNNING, CANCELLED, Ordering::Relaxed, Ordering::Relaxed).is_ok()
     }
 }
 
@@ -56,7 +56,7 @@ impl Job {
 
     fn check(&self) -> io::Result<()> {
         if self.is_cancelled() {
-            Err(io::Error::other("Analysis cancelled"))
+            Err(io::Error::new(io::ErrorKind::Interrupted, "Analysis cancelled"))
         } else {
             Ok(())
         }
@@ -147,17 +147,30 @@ fn analyze(input: &Path, output: &Path, job: &Job, progress: impl FnMut(ScanProg
     }))
 }
 
-#[derive(Default)]
-struct ImportedArchives(Arc<Mutex<Option<tempfile::TempDir>>>);
+#[derive(Clone, Default)]
+struct ImportedArchives(Arc<Mutex<Option<(tempfile::TempDir, PathBuf)>>>);
+
+impl ImportedArchives {
+    fn discard(&self) -> Result<(), String> {
+        let pending = self.0.lock().map_err(|_| "Cannot access the working folder")?.take();
+        if let Some((work, _)) = pending { takeout_zip::clean_workspace(work).map_err(|error| error.to_string())?; }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn discard_import(jobs: tauri::State<'_, Jobs>, imported: tauri::State<'_, ImportedArchives>) -> Result<(), String> {
+    let _job = jobs.acquire(FINISHING_EXPORT)?;
+    imported.discard()
+}
 
 #[tauri::command]
 async fn inspect_archives(archives: Vec<PathBuf>, jobs: tauri::State<'_, Jobs>) -> Result<Value, String> {
     let job = jobs.start()?;
     tauri::async_runtime::spawn_blocking(move || {
         let set = takeout_zip::ArchiveSet::open(&archives, || job.check()).map_err(|error| error.to_string())?;
-        let available = fs2::available_space(std::env::temp_dir()).map_err(|error| error.to_string())?;
         let parts: Vec<_> = set.parts.iter().map(|(name, bytes)| json!({"name": name, "bytes": bytes})).collect();
-        Ok(json!({"parts": parts, "bytes": set.bytes, "available_bytes": available}))
+        Ok(json!({"parts": parts, "bytes": set.bytes}))
     }).await.map_err(|error| error.to_string())?
 }
 
@@ -168,25 +181,42 @@ async fn preview_archives(
 ) -> Result<Value, String> {
     if !output.is_absolute() { return Err("Choose an absolute destination folder".into()); }
     let job = jobs.start()?;
-    let imported = Arc::clone(&imported.0);
+    let imported = imported.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        // Only a successful analysis retains a work directory for the export and its pause/resume flow.
-        imported.lock().map_err(|_| "Cannot access the working folder")?.take();
-        let result = (|| {
-            check_write_access(&output).map_err(|error| format!("Destination is not writable: {error}"))?;
-            let set = takeout_zip::ArchiveSet::open(&archives, || job.check()).map_err(|error| error.to_string())?;
-            let _ = progress.send(json!({"phase": "extracting"}));
-            let work = set.extract(&output, || job.check()).map_err(|error| format!("Cannot extract ZIP files: {error}"))?;
-            let source = work.path().join("Google Photos");
-            let plan = analyze(&source, &output, &job, scan_updates(&progress))?;
-            job.check().map_err(|error| error.to_string())?;
-            *imported.lock().map_err(|_| "Cannot access the working folder")? = Some(work);
-            Ok(json!({"source": source, "plan": plan}))
+        imported.discard()?;
+        let output = output.canonicalize().map_err(|error| format!("Destination folder: {error}"))?;
+        check_write_access(&output).map_err(|error| format!("Destination is not writable: {error}"))?;
+        let _ = progress.send(json!({"phase": "checking_archives"}));
+        let extraction = (|| {
+            let set = takeout_zip::ArchiveSet::open(&archives, || job.check())?;
+            set.extract(&output, || job.check(), |event| {
+                let _ = progress.send(json!({"phase": "extracting", "done": event.done, "total": event.total,
+                    "files_done": event.files_done, "files_total": event.files_total, "part": event.part,
+                    "folder": event.folder, "working_folder": event.working_folder}));
+            })
         })();
-        if job.is_cancelled() {
-            imported.lock().map_err(|_| "Cannot access the working folder")?.take();
-            Ok(Value::Null)
-        } else { result }
+        let work = match extraction {
+            Ok(work) => work,
+            Err(error) if job.is_cancelled() && error.kind() == io::ErrorKind::Interrupted => return Ok(Value::Null),
+            Err(error) => return Err(format!("Cannot extract ZIP files: {error}")),
+        };
+        let source = work.path().join("Google Photos");
+        let plan = analyze(&source, &output, &job, scan_updates(&progress));
+        // Seal the cancellation boundary before retaining a usable workspace.
+        if job.0.compare_exchange(RUNNING, FINISHING_EXPORT, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+            takeout_zip::clean_workspace(work).map_err(|error| error.to_string())?;
+            return Ok(Value::Null);
+        }
+        match plan {
+            Ok(plan) => {
+                *imported.0.lock().map_err(|_| "Cannot access the working folder")? = Some((work, output));
+                Ok(json!({"source": source, "plan": plan}))
+            }
+            Err(error) => {
+                takeout_zip::clean_workspace(work).map_err(|cleanup| format!("{error}; {cleanup}"))?;
+                Err(error)
+            }
+        }
     }).await.map_err(|error| error.to_string())?
 }
 
@@ -213,24 +243,24 @@ async fn preview(input: String, output: String, jobs: tauri::State<'_, Jobs>, im
         return Err("Choose two absolute folder paths".into());
     }
     let job = jobs.start()?;
-    let imported = Arc::clone(&imported.0);
+    let imported = imported.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        imported.discard()?;
         let result = analyze(Path::new(&input), Path::new(&output), &job, scan_updates(&progress));
-        imported.lock().map_err(|_| "Cannot access the working folder")?.take();
         if job.is_cancelled() { Ok(Value::Null) } else { result }
     }).await.map_err(|error| format!("Cannot complete plan: {error}"))?
 }
 
 #[tauri::command]
-async fn cancel_preview(jobs: tauri::State<'_, Jobs>) -> Result<(), ()> {
-    jobs.cancel();
-    Ok(())
+fn cancel_preview(jobs: tauri::State<'_, Jobs>) -> bool {
+    jobs.cancel()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExportPhase {
     Copying,
     Verifying,
+    Entries { verifying: bool, done: usize, total: usize },
 }
 
 fn export_with_confirmation(
@@ -238,6 +268,7 @@ fn export_with_confirmation(
     output: &Path,
     layout: &str,
     write_capture_date: bool,
+    workspace: bool,
     mut progress: impl FnMut(ExportPhase),
     proceed: impl FnMut(CopyBoundary) -> bool,
     confirm: impl FnOnce(&Path, &Path) -> bool,
@@ -268,12 +299,20 @@ fn export_with_confirmation(
         return Err("A folder changed. Analyze again before copying.".into());
     }
     progress(ExportPhase::Copying);
-    let Some(copied) = copy::run_with_checkpoints(&input, &output, &layout, write_capture_date, proceed)
+    let report_progress = |done, total| progress(ExportPhase::Entries { verifying: false, done, total });
+    let copied = if workspace {
+        copy::publish_extracted(&input, &output, &layout, write_capture_date, proceed, report_progress)
+    } else {
+        copy::run_with_progress(&input, &output, &layout, write_capture_date, proceed, report_progress)
+    };
+    let Some(copied) = copied
         .map_err(|error| format!("Export did not finish: {error}"))? else {
         return Ok(json!({"paused": true}));
     };
     progress(ExportPhase::Verifying);
-    let (checked, clean) = verify::run(&output)
+    let (checked, clean) = verify::run_with_progress(&output, |done, total| {
+        progress(ExportPhase::Entries { verifying: true, done, total });
+    })
         .map_err(|error| format!("Export finished, but verification could not complete: {error}"))?;
     if !clean {
         return Err(format!("Export finished, but verification found issues: {} missing, {} changed, {} pending, {} unreadable.",
@@ -289,33 +328,67 @@ async fn copy_and_verify(
     window: tauri::WebviewWindow,
     jobs: tauri::State<'_, Jobs>,
     results: tauri::State<'_, Results>,
+    imported: tauri::State<'_, ImportedArchives>,
     input: String,
     output: String,
     layout: String,
     write_capture_date: bool,
-    progress: tauri::ipc::Channel<&'static str>,
+    progress: tauri::ipc::Channel<Value>,
 ) -> Result<Value, String> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
 
     let job = jobs.acquire(CONFIRMING_EXPORT)?;
     let results = results.0.clone();
+    let imported = imported.inner().clone();
     *results.lock().map_err(|_| "Verified results are unavailable")? = None;
     tauri::async_runtime::spawn_blocking(move || {
-        export_with_confirmation(Path::new(&input), Path::new(&output), &layout, write_capture_date, |phase| {
+        let workspace = {
+            let pending = imported.0.lock().map_err(|_| "Cannot access the working folder")?;
+            match pending.as_ref() {
+                Some((work, destination)) => {
+                    if Path::new(&input) != work.path().join("Google Photos")
+                        || Path::new(&input).canonicalize().ok().as_deref() != Some(Path::new(&input))
+                        || Path::new(&output).canonicalize().ok().as_ref() != Some(destination) {
+                        return Err("The working folder or destination changed. Analyze the ZIP files again.".into());
+                    }
+                    true
+                }
+                None => false,
+            }
+        };
+        let mut last_update = None;
+        let result = export_with_confirmation(Path::new(&input), Path::new(&output), &layout, write_capture_date, workspace, |phase| {
             if phase == ExportPhase::Copying { job.begin_export(); }
             let _ = progress.send(match phase {
-                ExportPhase::Copying => "copying",
-                ExportPhase::Verifying => "verifying",
+                ExportPhase::Copying => json!({"phase": "copying"}),
+                ExportPhase::Verifying => json!({"phase": "verifying"}),
+                ExportPhase::Entries { verifying, done, total } => {
+                    let now = std::time::Instant::now();
+                    if done != 0 && done != total
+                        && last_update.is_some_and(|last| now.duration_since(last).as_millis() < 150) { return; }
+                    last_update = Some(now);
+                    json!({"phase": if verifying { "verifying" } else { "copying" }, "done": done, "total": total})
+                }
             });
         }, |boundary| job.continue_export(boundary), |source, destination| {
             let metadata = if write_capture_date { "Add missing capture dates to new JPEG copies" } else { "Preserve metadata as-is" };
-            let message = format!("Copy files without replacing existing media, then verify the destination library?\n\nSource: {}\nDestination: {}\nLayout: {layout}\nMetadata: {metadata}",
+            let action = if workspace { "Publish from the temporary workspace without replacing existing media, then verify the destination library?" }
+                else { "Copy files without replacing existing media, then verify the destination library?" };
+            let message = format!("{action}\n\nSource: {}\nDestination: {}\nLayout: {layout}\nMetadata: {metadata}",
                 source.display(), destination.display());
             window.dialog().message(message).title("Confirm export").parent(&window)
                 .buttons(MessageDialogButtons::YesNo).blocking_show_with_result() == MessageDialogResult::Yes
         }, |completed| {
             if let Ok(mut result) = results.lock() { *result = Some(completed); }
-        })
+        })?;
+        if workspace && !result.is_null() && result.get("paused").is_none() {
+            if let Err(error) = imported.discard() {
+                let mut result = result;
+                result["cleanup_warning"] = json!(error);
+                return Ok(result);
+            }
+        }
+        Ok(result)
     }).await.map_err(|error| format!("Cannot complete export: {error}"))?
 }
 
@@ -386,13 +459,34 @@ async fn export_report(
     }).await.map_err(|error| format!("Cannot export report: {error}"))?
 }
 
+#[tauri::command]
+async fn export_execution_log(window: tauri::WebviewWindow, jobs: tauri::State<'_, Jobs>, events: Vec<Value>) -> Result<Option<PathBuf>, String> {
+    use tauri_plugin_dialog::{DialogExt, FilePath};
+    let _job = jobs.acquire(FINISHING_EXPORT)?;
+    if events.len() > 200 || events.iter().any(|event| event.to_string().len() > 4096) {
+        return Err("The execution log is too large.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _job = _job;
+        match window.dialog().file().set_parent(&window).set_title("Choose a folder for the execution log").blocking_pick_folder() {
+            Some(FilePath::Path(directory)) if directory.is_dir() => {
+                let directory = directory.canonicalize().map_err(|error| error.to_string())?;
+                takeout_helper::copy::persist_execution_log(&directory, &json!({"schema": "takeout-execution/v1", "events": events}))
+                    .map(Some).map_err(|error| format!("Cannot save execution log: {error}"))
+            }
+            Some(_) => Err("Choose an existing local folder".into()),
+            None => Ok(None),
+        }
+    }).await.map_err(|error| format!("Cannot export execution log: {error}"))?
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Jobs::default())
         .manage(Results::default())
         .manage(ImportedArchives::default())
-        .invoke_handler(tauri::generate_handler![inspect_archives, preview_archives, preview, cancel_preview, copy_and_verify, pause_export, open_destination, export_report])
+        .invoke_handler(tauri::generate_handler![inspect_archives, preview_archives, preview, cancel_preview, discard_import, copy_and_verify, pause_export, open_destination, export_report, export_execution_log])
         .run(tauri::generate_context!())
         .expect("Cannot start Takeout Helper");
 }
@@ -405,6 +499,18 @@ mod tests {
     struct Fixture(PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn execution_log_preserves_existing_files() {
+        let (_root, _, output) = fresh("execution-log");
+        let original = output.join("takeout-execution.json");
+        fs::write(&original, b"keep").unwrap();
+        let log = json!({"schema": "takeout-execution/v1", "events": [{"phase": "cancelled"}]});
+        let saved = takeout_helper::copy::persist_execution_log(&output, &log).unwrap();
+        assert_eq!(saved, output.join("takeout-execution-2.json"));
+        assert_eq!(fs::read(original).unwrap(), b"keep");
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(saved).unwrap()).unwrap(), log);
     }
 
     #[test]
@@ -434,7 +540,7 @@ mod tests {
         fs::write(output.join("takeout-report.json"), b"old library report").unwrap();
         fs::write(reports.join("takeout-report.json"), b"keep this report").unwrap();
         let mut completed = None;
-        export_with_confirmation(&input, &output, "chronological", false, |_| {}, |_| true,
+        export_with_confirmation(&input, &output, "chronological", false, false, |_| {}, |_| true,
             |_, _| true, |result| completed = Some(result)).unwrap();
         let completed = completed.unwrap();
         assert_eq!(completed.output, output.canonicalize().unwrap());
@@ -462,12 +568,15 @@ mod tests {
             assert!(!jobs.pause_export());
             job.begin_export();
             let mut visits = 0;
-            let result = copy::run_with_checkpoints(&input, &output, &layout, false, |boundary| {
+            let mut counters = Vec::new();
+            let result = copy::run_with_progress(&input, &output, &layout, false, |boundary| {
                 visits += 1;
                 if visits == 2 { assert!(jobs.pause_export()); }
                 job.continue_export(boundary)
-            }).unwrap();
+            }, |done, planned| counters.push((done, planned))).unwrap();
             assert!(result.is_none());
+            assert_eq!(counters.first(), Some(&(0, total)));
+            assert_eq!(counters.last(), Some(&(1, total)));
             drop(job);
             let (partial, clean) = verify::run(&output).unwrap();
             assert!(clean);
@@ -499,14 +608,20 @@ mod tests {
         fs::write(&source, b"abc").unwrap();
         let destination = output.join("Albums/Trip/photo.jpg");
         let mut phases = Vec::new();
-        let result = export_with_confirmation(&input, &output, "albums", false, |phase| {
+        let result = export_with_confirmation(&input, &output, "albums", false, false, |phase| {
             phases.push(phase);
             if phase == ExportPhase::Verifying {
                 assert_eq!(fs::read(&destination).unwrap(), b"abc");
                 fs::write(&destination, b"xyz").unwrap();
             }
         }, |_| true, |_, _| true, |_| {});
-        assert_eq!(phases, [ExportPhase::Copying, ExportPhase::Verifying]);
+        assert!(phases.starts_with(&[ExportPhase::Copying]));
+        assert!(phases.contains(&ExportPhase::Entries { verifying: false, done: 1, total: 1 }));
+        assert!(phases.ends_with(&[
+            ExportPhase::Verifying,
+            ExportPhase::Entries { verifying: true, done: 0, total: 1 },
+            ExportPhase::Entries { verifying: true, done: 1, total: 1 },
+        ]));
         assert!(result.unwrap_err().contains("1 changed"));
         assert_eq!(fs::read(&source).unwrap(), b"abc");
     }
@@ -521,7 +636,7 @@ mod tests {
         fs::create_dir(&output).unwrap();
         let source = input.join("Trip/photo.jpg");
         fs::write(&source, b"abc").unwrap();
-        let export = |confirmed| export_with_confirmation(&input, &output, "albums", false, |_| {}, |_| true, |_, _| confirmed, |_| {});
+        let export = |confirmed| export_with_confirmation(&input, &output, "albums", false, false, |_| {}, |_| true, |_, _| confirmed, |_| {});
         assert_eq!(export(false).unwrap(), Value::Null);
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
         assert_eq!(fs::read(&source).unwrap(), b"abc");
@@ -664,7 +779,7 @@ mod tests {
         fs::write(input.join("Trip/photo.jpg"), b"abc").unwrap();
         let before = tree_snapshot(&input);
         let mut completed = None;
-        export_with_confirmation(&input, &output, "chronological", false, |_| {}, |_| true,
+        export_with_confirmation(&input, &output, "chronological", false, false, |_| {}, |_| true,
             |_, _| true, |result| completed = Some(result)).unwrap();
         let completed = completed.unwrap();
         for target in [input.clone(), input.join("Trip"), input.join("Trip/deeper")] {
@@ -692,7 +807,7 @@ mod tests {
         let (_root, input, output) = fresh("s20-pause-results");
         fs::write(input.join("photo.jpg"), b"abc").unwrap();
         let mut completed = None;
-        let result = export_with_confirmation(&input, &output, "chronological", false, |_| {},
+        let result = export_with_confirmation(&input, &output, "chronological", false, false, |_| {},
             |boundary| !matches!(boundary, CopyBoundary::BeforeReport),
             |_, _| true, |result| completed = Some(result)).unwrap();
         assert_eq!(result, json!({"paused": true}));
@@ -715,7 +830,7 @@ mod tests {
         let (_root, input, output) = fresh("layout");
         fs::write(input.join("photo.jpg"), b"x").unwrap();
         let mut asked = false;
-        let result = export_with_confirmation(&input, &output, "bogus", false, |_| {}, |_| true, |_, _| { asked = true; true }, |_| {});
+        let result = export_with_confirmation(&input, &output, "bogus", false, false, |_| {}, |_| true, |_, _| { asked = true; true }, |_| {});
         assert_eq!(result.unwrap_err(), "Unknown export layout");
         assert!(!asked);
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
@@ -724,24 +839,24 @@ mod tests {
     #[test]
     fn probe_relative_paths_rejected() {
         let (_root, input, output) = fresh("relative");
-        let result = export_with_confirmation(&input, Path::new("relative/out"), "chronological", false, |_| {}, |_| true, |_, _| true, |_| {});
+        let result = export_with_confirmation(&input, Path::new("relative/out"), "chronological", false, false, |_| {}, |_| true, |_, _| true, |_| {});
         assert_eq!(result.unwrap_err(), "Choose two absolute folder paths");
-        let result = export_with_confirmation(Path::new("relative/in"), &output, "chronological", false, |_| {}, |_| true, |_, _| true, |_| {});
+        let result = export_with_confirmation(Path::new("relative/in"), &output, "chronological", false, false, |_| {}, |_| true, |_, _| true, |_| {});
         assert_eq!(result.unwrap_err(), "Choose two absolute folder paths");
     }
 
     #[test]
     fn probe_overlap_and_missing_rejected() {
         let (root, input, _output) = fresh("overlap");
-        let result = export_with_confirmation(&input, &input, "chronological", false, |_| {}, |_| true, |_, _| true, |_| {});
+        let result = export_with_confirmation(&input, &input, "chronological", false, false, |_| {}, |_| true, |_, _| true, |_| {});
         assert_eq!(result.unwrap_err(), "Choose two existing folders that do not overlap");
         let nested = input.join("out");
         fs::create_dir(&nested).unwrap();
-        let result = export_with_confirmation(&input, &nested, "chronological", false, |_| {}, |_| true, |_, _| true, |_| {});
+        let result = export_with_confirmation(&input, &nested, "chronological", false, false, |_| {}, |_| true, |_, _| true, |_| {});
         assert!(result.unwrap_err().contains("overlap"));
-        let result = export_with_confirmation(&root.0.join("gone"), &input, "chronological", false, |_| {}, |_| true, |_, _| true, |_| {});
+        let result = export_with_confirmation(&root.0.join("gone"), &input, "chronological", false, false, |_| {}, |_| true, |_, _| true, |_| {});
         assert!(result.unwrap_err().starts_with("Source folder:"));
-        let result = export_with_confirmation(&input, &root.0.join("gone"), "chronological", false, |_| {}, |_| true, |_, _| true, |_| {});
+        let result = export_with_confirmation(&input, &root.0.join("gone"), "chronological", false, false, |_| {}, |_| true, |_, _| true, |_| {});
         assert!(result.unwrap_err().starts_with("Destination folder:"));
     }
 
@@ -762,7 +877,7 @@ mod tests {
         let (_root, input, output) = fresh("decline");
         let bytes: &[u8] = b"original-bytes";
         fs::write(input.join("photo.jpg"), bytes).unwrap();
-        assert_eq!(export_with_confirmation(&input, &output, "both", false, |_| {}, |_| true, |_, _| false, |_| {}).unwrap(), Value::Null);
+        assert_eq!(export_with_confirmation(&input, &output, "both", false, false, |_| {}, |_| true, |_, _| false, |_| {}).unwrap(), Value::Null);
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
         assert_eq!(fs::read(input.join("photo.jpg")).unwrap(), bytes);
     }
@@ -771,7 +886,7 @@ mod tests {
     fn probe_success_uses_core_copy_and_verify_same_hash() {
         let (_root, input, output) = fresh("success");
         fs::write(input.join("photo.jpg"), b"abc").unwrap();
-        let result = export_with_confirmation(&input, &output, "chronological", false, |_| {}, |_| true, |_, _| true, |_| {}).unwrap();
+        let result = export_with_confirmation(&input, &output, "chronological", false, false, |_| {}, |_| true, |_, _| true, |_| {}).unwrap();
         assert_eq!(result["copied"], 1);
         assert_eq!(result["verified"], 1);
         let (report, clean) = takeout_helper::verify::run(&output).unwrap();

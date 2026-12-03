@@ -5,11 +5,39 @@ const folders = { source: null, destination: null };
 const controls = document.querySelectorAll('#planner button');
 let busy = false;
 let cancellation;
+let previewToken;
+let cancelPrompt = false;
 let currentPlan;
 let paused = false;
 let pauseRequest;
 let archives = [];
 let archiveEstimate;
+
+const executionEvents = [];
+function recordExecution(phase, detail = '') {
+  if (executionEvents.length === 200) executionEvents.shift();
+  executionEvents.push({ at: new Date().toISOString(), phase, detail: String(detail).slice(0, 480) });
+}
+function showError(phase, error) {
+  recordExecution(phase, error);
+  get('error').textContent = String(error);
+}
+
+get('execution-log').addEventListener('click', async () => {
+  if (busy) return;
+  busy = true;
+  updateControls();
+  try {
+    const path = await core.invoke('export_execution_log', { events: executionEvents });
+    if (path) get('execution-log-status').textContent = `Execution log saved: ${path}`;
+  } catch (error) {
+    showError('log_export_error', error);
+  } finally {
+    busy = false;
+    updateControls();
+    get('execution-log').focus();
+  }
+});
 
 function setPaused(value) {
   paused = value;
@@ -29,6 +57,11 @@ for (const id of ['layout', 'write-capture-date']) {
 }
 
 function setStep(step) {
+  get('planner').hidden = step !== 'prepare';
+  get('results').hidden = step !== 'review';
+  get('review-actions').hidden = step === 'prepare';
+  get('back-to-prepare').hidden = step !== 'review';
+  get('copy-and-verify').hidden = step !== 'review';
   for (const name of ['prepare', 'review', 'export']) {
     const item = get(`${name}-step`);
     if (name === step) item.setAttribute('aria-current', 'step');
@@ -36,10 +69,42 @@ function setStep(step) {
   }
 }
 
-function renderExportPhases(copy, verify) {
-  for (const [phase, label, state] of [['copy', 'Copy', copy], ['verify', 'Verify SHA-256', verify]]) {
-    get(`${phase}-phase`).textContent = `${label} · ${state}`;
-    get(`${phase}-track`).className = `track ${state === 'In progress' ? 'active' : state === 'Complete' ? 'complete' : ''}`;
+get('back-to-prepare').addEventListener('click', async () => {
+  if (busy) return;
+  busy = true;
+  updateControls();
+  try {
+    if (archives.length && folders.source) {
+      if (!await dialog.confirm('Discard the temporary files? Original ZIPs and any published library files stay unchanged. A new review requires extracting again.', { title: 'Discard ZIP preview?' })) return;
+      try {
+        await core.invoke('discard_import');
+        recordExecution('workspace_discarded');
+      } finally {
+        folders.source = null;
+        currentPlan = null;
+        setPaused(false);
+        setStep('prepare');
+      }
+    }
+    setStep('prepare');
+    get('status').textContent = '';
+    get('error').textContent = '';
+  } catch (error) {
+    showError('discard_error', error);
+  } finally {
+    busy = false;
+    updateControls();
+    get(currentPlan && !get('results').hidden ? 'back-to-prepare' : 'choose-archives').focus();
+  }
+});
+
+function exportProgress(id, title, state, done, total) {
+  const bar = get(`${id}-track`);
+  get(`${id}-phase`).textContent = `${title} · ${state}`;
+  if (total === undefined) bar.removeAttribute('value');
+  else {
+    bar.max = Math.max(total, 1);
+    bar.value = done;
   }
 }
 
@@ -74,6 +139,7 @@ function formatArchiveBytes(bytes) {
 
 function renderArchiveReview() {
   get('archive-review').hidden = !archiveEstimate;
+  get('archive-estimate').hidden = !archiveEstimate;
   if (!archiveEstimate) return;
   const list = get('archive-parts');
   list.replaceChildren();
@@ -83,16 +149,16 @@ function renderArchiveReview() {
     list.append(item);
   }
   // Numbering is a hint, not proof that the selected set is complete.
-  const first = archiveEstimate.parts[0]?.name.match(/^(.*-)(\d{3,})\.zip$/i);
+  const partPattern = /^(.*-)(\d{3,})(?:\s*\(\d+\))?\.zip$/i;
+  const first = archiveEstimate.parts[0]?.name.match(partPattern);
   const numbers = first ? archiveEstimate.parts.map(({ name }) => {
-    const m = name.match(/^(.*-)(\d{3,})\.zip$/i);
+    const m = name.match(partPattern);
     return m?.[1] === first[1] ? Number(m[2]) : NaN;
   }).sort((a, b) => a - b) : [];
   const gap = numbers.length && numbers.every(Number.isSafeInteger)
     && numbers.some((number, index) => number > (index ? numbers[index - 1] + 1 : 1));
   get('archive-warning').textContent = gap ? 'An archive part may be missing. Check your original download.' : '';
-  get('archive-space').textContent = `Extraction: ${formatArchiveBytes(archiveEstimate.bytes)} estimated · ${formatArchiveBytes(archiveEstimate.available_bytes)} free in the working folder.`
-    + (archiveEstimate.bytes > archiveEstimate.available_bytes ? ' Not enough working space.' : '');
+  get('archive-space').textContent = `Extraction needs about ${formatArchiveBytes(archiveEstimate.bytes)} on the destination disk. Free space is checked before unpacking.`;
 }
 
 get('choose-archives').addEventListener('click', async () => {
@@ -114,6 +180,7 @@ get('choose-archives').addEventListener('click', async () => {
     hideVerifiedResults();
     setPaused(false);
     setStep('prepare');
+    recordExecution('zip_preflight', `${paths.length} selected`);
     get('status').textContent = 'Checking the selected ZIP files…';
     archiveEstimate = await core.invoke('inspect_archives', { archives: paths });
     archives = paths;
@@ -122,7 +189,7 @@ get('choose-archives').addEventListener('click', async () => {
     get('status').textContent = 'Review the archive parts and select a library destination.';
   } catch (error) {
     get('status').textContent = '';
-    get('error').textContent = String(error);
+    showError('zip_preflight_error', error);
   } finally {
     busy = false;
     updateControls();
@@ -131,12 +198,14 @@ get('choose-archives').addEventListener('click', async () => {
 });
 
 function updateControls() {
+  get('ambient-background').setAttribute('data-state', busy ? 'busy' : currentPlan ? 'review' : 'idle');
   for (const control of controls) control.disabled = busy;
+  get('back-to-prepare').disabled = busy;
+  get('execution-log').disabled = busy || executionEvents.length === 0;
   get('open-destination').disabled = busy;
   get('export-report').disabled = busy;
   get('analyze').textContent = archives.length ? 'Extract and analyze' : 'Analyze folders';
-  get('analyze').disabled = busy || (!folders.source && !archives.length) || !folders.destination
-    || Boolean(archiveEstimate && archiveEstimate.bytes > archiveEstimate.available_bytes);
+  get('analyze').disabled = busy || (!folders.source && !archives.length) || !folders.destination;
   get('layout').disabled = busy;
   get('write-capture-date').disabled = busy;
   get('copy-and-verify').disabled = busy || !currentPlan
@@ -175,15 +244,34 @@ for (const kind of Object.keys(folders)) {
   });
 }
 
-get('cancel').addEventListener('click', () => {
-  if (!busy || cancellation || get('cancel').disabled) return;
+get('cancel').addEventListener('click', async () => {
+  const token = previewToken;
+  if (!token || cancellation || cancelPrompt || get('cancel').disabled) return;
+  cancelPrompt = true;
   get('cancel').disabled = true;
-  get('status').textContent = get('extract-progress').hidden ? 'Cancelling analysis…' : 'Cancelling extraction…';
-  cancellation = core.invoke('cancel_preview').catch(error => {
-    get('error').textContent = String(error);
-    cancellation = null;
-    if (busy) get('cancel').disabled = false;
-  });
+  const importing = archives.length > 0;
+  try {
+    const confirmed = await dialog.confirm(importing
+      ? 'Stop this import and remove its temporary files? The original ZIP files will not change. You will need to start extraction again.'
+      : 'Stop this analysis? The original files will not change.',
+      { title: importing ? 'Cancel import?' : 'Cancel analysis?' });
+    if (!confirmed || previewToken !== token) return;
+    get('status').textContent = importing ? 'Stopping import. Waiting for temporary files to be removed…' : 'Cancelling analysis…';
+    recordExecution('cancel_requested');
+    cancellation = core.invoke('cancel_preview');
+    if (!(await cancellation) && previewToken === token) {
+      cancellation = null;
+      get('status').textContent = 'The operation is already finishing.';
+    }
+  } catch (error) {
+    if (previewToken === token) {
+      cancellation = null;
+      showError('cancel_error', `Cannot cancel: ${error}`);
+    }
+  } finally {
+    cancelPrompt = false;
+    if (previewToken === token && !cancellation) get('cancel').disabled = false;
+  }
 });
 
 get('planner').addEventListener('submit', async event => {
@@ -197,22 +285,39 @@ get('planner').addEventListener('submit', async event => {
   setPaused(false);
   get('error').textContent = '';
   setStep('prepare');
+  get('planner').hidden = true;
   get('status').textContent = archives.length ? 'Checking the selected ZIP files…' : 'Analyzing folders. No files are being written.';
   get('scan').hidden = Boolean(archives.length);
+  previewToken = {};
   get('cancel').hidden = false;
   const bar = get('scan-progress');
   const progress = new core.Channel();
   let receiving = true;
-  progress.onmessage = ({ phase, done, total }) => {
+  let lastPhase;
+  progress.onmessage = ({ phase, done, total, files_done, files_total, part, folder, working_folder }) => {
     if (!receiving || cancellation) return;
-    if (get('cancel').disabled) {
+    if (phase !== lastPhase) { recordExecution(phase); lastPhase = phase; }
+    if (!cancelPrompt && get('cancel').disabled) {
       get('cancel').disabled = false;
       get('cancel').focus();
+    }
+    if (phase === 'checking_archives') {
+      get('cancel').textContent = 'Cancel import';
+      return;
     }
     if (phase === 'extracting') {
       get('extract-progress').hidden = false;
       get('cancel').textContent = 'Cancel extraction';
-      get('status').textContent = 'Extracting to a local working folder. Your ZIP files stay unchanged.';
+      const extraction = get('extract-bar');
+      extraction.max = Math.max(total || files_total, 1);
+      extraction.value = total ? done : files_done;
+      const percent = Math.floor(100 * extraction.value / extraction.max);
+      get('extract-label').textContent = `${percent}% · ${files_done} of ${files_total} entries · ${done.toLocaleString()} of ${total.toLocaleString()} bytes`;
+      get('extract-current').textContent = `ZIP: ${part} · Working subfolder: ${folder}`;
+      get('extract-location').textContent = `Temporary folder: ${working_folder}. Library destination stays unchanged: ${folders.destination}.`;
+      if (!get('status').textContent.startsWith('Extracting')) {
+        get('status').textContent = 'Extracting to temporary storage. Your ZIP files stay unchanged.';
+      }
       return;
     }
     get('extract-progress').hidden = true;
@@ -232,31 +337,43 @@ get('planner').addEventListener('submit', async event => {
   get('scan-label').textContent = 'Starting analysis…';
   try {
     const usingArchives = Boolean(archives.length);
+    if (usingArchives && !await dialog.confirm(
+      `Extract ${archives.length} ZIP files to a temporary folder beside ${folders.destination}? The ZIP files and library stay unchanged until you confirm export.`,
+      { title: 'Extract ZIP files?' })) {
+      get('status').textContent = 'Extraction not started.';
+      return;
+    }
+    recordExecution(usingArchives ? 'import_started' : 'analysis_started');
     const response = usingArchives
       ? await core.invoke('preview_archives', { archives, output: folders.destination, progress })
       : await core.invoke('preview', { input: folders.source, output: folders.destination, progress });
     if (response === null) {
-      get('status').textContent = usingArchives ? 'Import cancelled. You can extract and analyze the same ZIP files again.' : 'Analysis cancelled. You can analyze the same folders again.';
+      recordExecution('cancelled');
+      get('status').textContent = usingArchives ? 'Import cancelled. Its temporary files were removed. You can extract the same ZIP files again.' : 'Analysis cancelled. You can analyze the same folders again.';
       return;
     }
     const plan = usingArchives ? response.plan : response;
     if (usingArchives) folders.source = response.source;
-    const metrics = get('metrics');
-    metrics.textContent = `Photos: ${plan.photos} · Videos: ${plan.videos} · JSON sidecars: ${plan.sidecars} · Duplicates: ${plan.duplicate_files}\n`
-      + `Analysis errors: ${plan.analysis_errors} (invalid or unreadable matched metadata)\n`
+    get('summary-photos').textContent = plan.photos.toLocaleString('en');
+    get('summary-videos').textContent = plan.videos.toLocaleString('en');
+    get('summary-sidecars').textContent = plan.sidecars.toLocaleString('en');
+    get('summary-duplicates').textContent = plan.duplicate_files.toLocaleString('en');
+    get('metrics').textContent = `Analysis errors: ${plan.analysis_errors} (invalid or unreadable matched metadata)\n`
       + `Media data: ${plan.media_bytes.toLocaleString()} bytes · Free space: ${plan.available_bytes.toLocaleString()} bytes`;
     renderTimeline(plan.timeline, plan.undated);
     currentPlan = plan;
+    recordExecution('plan_ready', `${plan.media} media; ${plan.analysis_errors} analysis errors`);
     renderExportPreview(plan);
     get('results').hidden = false;
     setStep('review');
     get('status').textContent = `Plan ready. Photos: ${plan.photos}. Videos: ${plan.videos}. Analysis errors: ${plan.analysis_errors}.`;
   } catch (error) {
     get('status').textContent = '';
-    get('error').textContent = String(error);
+    showError('analysis_error', error);
   } finally {
     receiving = false;
-    await cancellation;
+    previewToken = undefined;
+    await cancellation?.catch(() => {});
     cancellation = null;
     busy = false;
     get('scan').hidden = true;
@@ -264,7 +381,8 @@ get('planner').addEventListener('submit', async event => {
     get('cancel').hidden = true;
     get('cancel').disabled = true;
     updateControls();
-    get('analyze').focus();
+    if (!currentPlan) setStep('prepare');
+    get(currentPlan ? 'copy-and-verify' : 'analyze').focus();
   }
 });
 
@@ -289,23 +407,32 @@ get('copy-and-verify').addEventListener('click', async () => {
   const bar = get('export-progress');
   const progress = new core.Channel();
   let receiving = true;
-  progress.onmessage = phase => {
+  let lastPhase;
+  progress.onmessage = ({ phase, done, total }) => {
     if (!receiving) return;
+    if (phase !== lastPhase) { recordExecution(phase); lastPhase = phase; }
     if (phase === 'copying') {
       setStep('export');
-      renderExportPhases('In progress', 'Pending');
-      get('status').textContent = 'Copying files…';
-      pauseButton.hidden = false;
-      pauseButton.disabled = false;
+      exportProgress('copy', 'Copy', total === undefined ? 'Preparing entries…' : `${done} of ${total} entries processed`, done, total);
+      exportProgress('verify', 'Verify SHA-256', 'Pending', 0, 1);
+      if (pauseButton.hidden) {
+        get('status').textContent = 'Copying files and creating library folders as needed.';
+        pauseButton.hidden = false;
+        pauseButton.disabled = false;
+        pauseButton.focus();
+      }
     } else if (phase === 'verifying') {
-      renderExportPhases('Complete', 'In progress');
-      get('status').textContent = 'Verifying library hashes…';
+      exportProgress('copy', 'Copy', 'Complete', 1, 1);
+      exportProgress('verify', 'Verify SHA-256', total === undefined ? 'Preparing checks…' : `${done} of ${total} entries checked`, done, total);
+      if (get('status').textContent !== 'Verifying library hashes…') get('status').textContent = 'Verifying library hashes…';
       pauseButton.hidden = true;
       pauseButton.disabled = true;
     } else {
       return;
     }
     bar.hidden = false;
+    get('export-location').hidden = false;
+    get('export-location').textContent = `Library destination: ${folders.destination}`;
   };
   try {
     const result = await core.invoke('copy_and_verify', {
@@ -313,27 +440,35 @@ get('copy-and-verify').addEventListener('click', async () => {
       writeCaptureDate: get('write-capture-date').checked, progress,
     });
     if (result?.paused) {
+      recordExecution('export_paused');
+      setStep('review');
       setPaused(true);
       get('status').textContent = 'Copy paused. Completed copies were kept. Resume and verify to continue.';
       return;
     }
     if (result !== null) {
+      recordExecution('export_verified', `${result.verified} entries verified`);
+      if (result.cleanup_warning) showError('cleanup_error', result.cleanup_warning);
+      setStep('export');
       setPaused(false);
       get('copied-total').textContent = String(result.copied);
       get('reused-total').textContent = String(result.reused);
       get('verified-total').textContent = String(result.verified);
       get('verified-results').hidden = false;
     } else {
+      recordExecution('export_declined');
       setStep('review');
     }
     get('status').textContent = result === null ? 'Export declined. No files were written.'
       : `Copied: ${result.copied}. Reused: ${result.reused}. Library entries verified: ${result.verified}.`;
   } catch (error) {
     get('status').textContent = '';
-    get('error').textContent = String(error);
+    showError('export_error', error);
   } finally {
     receiving = false;
+    if (get('verified-results').hidden) setStep('review');
     bar.hidden = true;
+    get('export-location').hidden = true;
     pauseButton.hidden = true;
     pauseButton.disabled = true;
     await pauseRequest;
@@ -343,6 +478,7 @@ get('copy-and-verify').addEventListener('click', async () => {
   }
 });
 
+setStep('prepare');
 hideVerifiedResults();
 updateControls();
 
@@ -380,7 +516,9 @@ function renderExportPreview(plan) {
   get('metadata-preview').textContent = get('write-capture-date').checked
     ? 'Add missing EXIF/XMP capture dates to new JPEG copies only, when a date is available.'
     : 'Preserve metadata as-is.';
-  get('space-warning').textContent = bytes > plan.available_bytes
+  get('space-warning').textContent = archives.length
+    ? 'Unchanged media can be linked from temporary storage. Filesystem fallback and metadata edits may need extra space.'
+    : bytes > plan.available_bytes
     ? 'Not enough free space for the estimated media data.'
     : 'Media estimate fits. Existing copies, metadata changes and filesystem overhead are not accounted for.';
 }

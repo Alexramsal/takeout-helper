@@ -8,12 +8,29 @@
   <script defer src="app.js"></script>
 </head>
 <body>
-<div class="app-bar"><strong>Takeout Helper</strong><span>Local files only</span></div>
+<div id="ambient-background" aria-hidden="true"></div>
+<svg class="svg-definitions" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="pinwheel" viewBox="0 0 100 100">
+    <path d="M50 50V14a18 18 0 0 1 0 36z" fill="#ea4335"/>
+    <path d="M50 50H86a18 18 0 0 1-36 0z" fill="#4285f4"/>
+    <path d="M50 50v36a18 18 0 0 1 0-36z" fill="#34a853"/>
+    <path d="M50 50H14a18 18 0 0 1 36 0z" fill="#fbbc05"/>
+  </symbol>
+</svg>
+<header class="app-bar">
+  <div class="app-bar-inner">
+    <strong><svg class="pinwheel" aria-hidden="true" width="34" height="34"><use href="#pinwheel"/></svg> Takeout Helper</strong>
+    <span>Local files only</span>
+  </div>
+</header>
 <main>
   <ol id="workflow" aria-label="Workflow"><li id="prepare-step" aria-current="step">1 · Prepare</li><li id="review-step">2 · Review</li><li id="export-step">3 · Export</li></ol>
-  <header>
-    <h1>Plan your photo library</h1>
-    <p>Choose your extracted Google Takeout folder and an existing destination. Planning never creates or changes files.</p>
+  <header class="hero">
+    <div>
+      <h1>Plan your photo library</h1>
+      <p>Choose your Takeout and a destination. Nothing is uploaded. ZIPs are unpacked beside the destination on the same disk. The library stays unchanged until you confirm export.</p>
+    </div>
+    <svg class="pinwheel hero-wheel" aria-hidden="true" width="120" height="120"><use href="#pinwheel"/></svg>
   </header>
   <form id="planner" aria-label="Library folders">
     <section class="panel" aria-labelledby="archive-title">
@@ -21,13 +38,14 @@
       <p>Choose one or more Google Photos Takeout ZIP files, or use a folder that is already extracted.</p>
       <button type="button" id="choose-archives">Choose ZIP files</button>
     </section>
-    <section id="archive-review" class="panel" aria-labelledby="archive-review-title" hidden>
-      <h2 id="archive-review-title">Check your archive parts</h2>
+    <details id="archive-review" class="panel" hidden>
+      <summary>Archive parts</summary>
       <ul id="archive-parts"></ul>
+    </details>
+    <div id="archive-estimate" hidden>
       <p id="archive-warning"></p>
       <p id="archive-space"></p>
-      <p>The estimate covers the working folder only. Library space is checked after analysis.</p>
-    </section>
+    </div>
     <div class="folder">
       <div><h2>01 / Takeout source</h2><p id="source-path">No folder selected</p></div>
       <button type="button" id="source" aria-describedby="source-path">Use extracted folder</button>
@@ -38,23 +56,27 @@
     </div>
     <button id="analyze" type="submit" disabled>Analyze folders</button>
   </form>
-  <button id="cancel" type="button" disabled hidden>Cancel analysis</button>
-  <div id="extract-progress" class="phase-grid panel" hidden>
-    <div><p>Extract · In progress</p><div class="track active" aria-hidden="true"></div></div>
-    <div><p>Analyze · Pending</p><div class="track" aria-hidden="true"></div></div>
-  </div>
-  <div id="scan" hidden>
+  <section id="extract-progress" class="panel" hidden>
+    <h2>Extracting ZIP files</h2>
+    <label id="extract-label" for="extract-bar"></label>
+    <progress id="extract-bar"></progress>
+    <p id="extract-current"></p>
+    <p id="extract-location"></p>
+  </section>
+  <div id="scan" class="panel" hidden>
     <label for="scan-progress" id="scan-label">Analysis progress</label>
     <progress id="scan-progress"></progress>
   </div>
   <div id="export-progress" class="phase-grid" hidden>
-    <div><p id="copy-phase">Copy · Pending</p><div id="copy-track" class="track" aria-hidden="true"></div></div>
-    <div><p id="verify-phase">Verify SHA-256 · Pending</p><div id="verify-track" class="track" aria-hidden="true"></div></div>
+    <div><label for="copy-track" id="copy-phase">Copy · Pending</label><progress id="copy-track" value="0"></progress></div>
+    <div><label for="verify-track" id="verify-phase">Verify SHA-256 · Pending</label><progress id="verify-track" value="0"></progress></div>
   </div>
+  <p id="export-location" hidden></p>
+  <button id="cancel" type="button" disabled hidden>Cancel analysis</button>
   <p id="status" role="status" aria-atomic="true"></p>
   <p id="error" role="alert"></p>
-  <section id="verified-results" aria-labelledby="verified-title" hidden>
-    <h2 id="verified-title">Library verified</h2>
+  <section class="panel" id="verified-results" aria-labelledby="verified-title" hidden>
+    <h2 id="verified-title"><svg class="pinwheel" aria-hidden="true" width="32" height="32"><use href="#pinwheel"/></svg> Library verified</h2>
     <dl class="result-totals"><div><dt>Files copied</dt><dd id="copied-total"></dd></div><div><dt>Files reused</dt><dd id="reused-total"></dd></div><div><dt>Entries verified</dt><dd id="verified-total"></dd></div></dl>
     <button id="open-destination" type="button">Open destination</button>
     <button id="export-report" type="button">Export report</button>
@@ -62,6 +84,12 @@
   </section>
   <section id="results" aria-labelledby="results-title" hidden>
     <h2 id="results-title">Plan summary</h2>
+    <dl class="plan-totals">
+      <div class="panel"><dt>Photos</dt><dd id="summary-photos"></dd></div>
+      <div class="panel"><dt>Videos</dt><dd id="summary-videos"></dd></div>
+      <div class="panel"><dt>JSON sidecars</dt><dd id="summary-sidecars"></dd></div>
+      <div class="panel"><dt>Duplicates</dt><dd id="summary-duplicates"></dd></div>
+    </dl>
     <p id="metrics"></p>
     <div class="review-columns">
       <div id="timeline" class="panel">
@@ -86,11 +114,16 @@
         <label class="metadata"><input id="write-capture-date" type="checkbox"> Add missing capture dates to new JPEG copies</label>
       </fieldset>
     </div>
-    <div class="actions">
-      <button id="copy-and-verify" type="button" disabled>Copy and verify</button>
-      <button id="pause-export" type="button" hidden disabled>Pause copying</button>
-    </div>
   </section>
+  <div class="actions" id="review-actions" hidden>
+    <button id="back-to-prepare" type="button">Back to Prepare</button>
+    <button id="copy-and-verify" type="button" disabled>Copy and verify</button>
+    <button id="pause-export" type="button" hidden disabled>Pause copying</button>
+  </div>
+  <footer>
+    <button id="execution-log" type="button" title="May contain local paths and filenames">Export execution log</button>
+    <p id="execution-log-status" role="status"></p>
+  </footer>
 </main>
 </body>
 </html>

@@ -29,7 +29,32 @@ pub fn run(input: &Path, output: &Path, layout: Layout, write_date: bool) -> io:
 /// Returning false stops between publications without saving a final report.
 pub fn run_with_checkpoints(
     input: &Path, output: &Path, layout: &Layout, write_date: bool,
-    mut proceed: impl FnMut(CopyBoundary) -> bool,
+    proceed: impl FnMut(CopyBoundary) -> bool,
+) -> io::Result<Option<Value>> {
+    run_with_progress(input, output, layout, write_date, proceed, |_, _| {})
+}
+
+/// Reports completed publication operations, including reuse and album links.
+#[doc(hidden)]
+pub fn run_with_progress(
+    input: &Path, output: &Path, layout: &Layout, write_date: bool,
+    proceed: impl FnMut(CopyBoundary) -> bool, progress: impl FnMut(usize, usize),
+) -> io::Result<Option<Value>> {
+    run_export(input, output, layout, write_date, false, proceed, progress)
+}
+
+/// The caller must exclusively own the freshly extracted workspace until publication ends.
+#[doc(hidden)]
+pub fn publish_extracted(
+    input: &Path, output: &Path, layout: &Layout, write_date: bool,
+    proceed: impl FnMut(CopyBoundary) -> bool, progress: impl FnMut(usize, usize),
+) -> io::Result<Option<Value>> {
+    run_export(input, output, layout, write_date, true, proceed, progress)
+}
+
+fn run_export(
+    input: &Path, output: &Path, layout: &Layout, write_date: bool, link_workspace: bool,
+    mut proceed: impl FnMut(CopyBoundary) -> bool, mut progress: impl FnMut(usize, usize),
 ) -> io::Result<Option<Value>> {
     let input = input.canonicalize()?;
     let output = resolve_output(output)?;
@@ -47,8 +72,24 @@ pub fn run_with_checkpoints(
     } else {
         Vec::new()
     };
+    let files = report["files"].as_array().expect("inventory contains files");
+    let album_entries = files.iter().filter(|item| item["proposed_album_destination"].is_string()).count();
+    let total = match layout {
+        Layout::Chronological => files.len(),
+        Layout::Albums => album_entries,
+        Layout::Both => album_entries + files.iter().map(|item| item["sha256"].as_str().expect("inventory hash"))
+            .collect::<std::collections::HashSet<_>>().len(),
+    };
+    let mut done = 0;
+    progress(done, total);
+    // Each next boundary proves the previous publication finished. The last boundary precedes report creation.
+    let mut observed = |boundary| {
+        progress(done, total);
+        if matches!(boundary, CopyBoundary::BeforeEntry) { done += 1; }
+        proceed(boundary)
+    };
     if *layout == Layout::Both {
-        if !run_combined(&input, &output, source_root, &mut report, db, &registered, write_date, &mut proceed)? {
+        if !run_combined(&input, &output, source_root, &mut report, db, &registered, write_date, link_workspace, &mut observed)? {
             return Ok(None);
         }
         return save_report(&output, report).map(Some);
@@ -90,9 +131,9 @@ pub fn run_with_checkpoints(
         };
         let source = join_relative(&input, entry.source_path)?;
         let destination = join_relative(&output, entry.destination)?;
-        if !proceed(CopyBoundary::BeforeEntry) { return Ok(None); }
+        if !observed(CopyBoundary::BeforeEntry) { return Ok(None); }
         let result = publish_entry(&output, &mut db, &entry, &destination, Publication::Copy {
-            source: &source, date: requested_date(item, write_date),
+            source: &source, date: requested_date(item, write_date), link_workspace,
         });
         match result {
             Ok((publication, _)) => {
@@ -110,7 +151,7 @@ pub fn run_with_checkpoints(
             ))),
         }
     }
-    if !proceed(CopyBoundary::BeforeReport) { return Ok(None); }
+    if !observed(CopyBoundary::BeforeReport) { return Ok(None); }
     if *layout == Layout::Albums {
         if db.is_none() {
             fs::create_dir_all(&output)?;
@@ -124,7 +165,7 @@ pub fn run_with_checkpoints(
     save_report(&output, report).map(Some)
 }
 
-fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Value, mut db: Option<rusqlite::Connection>, registered: &[manifest::RegisteredCopy], write_date: bool, proceed: &mut impl FnMut(CopyBoundary) -> bool) -> io::Result<bool> {
+fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Value, mut db: Option<rusqlite::Connection>, registered: &[manifest::RegisteredCopy], write_date: bool, link_workspace: bool, proceed: &mut impl FnMut(CopyBoundary) -> bool) -> io::Result<bool> {
     let files = report["files"].as_array_mut().expect("inventory contains files");
     let mut representatives = HashMap::new();
     for (index, item) in files.iter().enumerate() {
@@ -168,7 +209,7 @@ fn run_combined(input: &Path, output: &Path, source_root: &str, report: &mut Val
             // Publish the representative before any link, even when it sorts after an album member.
             if !proceed(CopyBoundary::BeforeEntry) { return Ok(false); }
             let (publication, output_hash) = publish_entry(output, &mut db, &canonical, &copy, Publication::Copy {
-                source: &source, date: requested_date(representative, write_date),
+                source: &source, date: requested_date(representative, write_date), link_workspace,
             })?;
             if publication != Published::Reused {
                 copied += 1;
@@ -252,7 +293,7 @@ fn requested_date(item: &Value, enabled: bool) -> Option<i64> {
 }
 
 enum Publication<'a> {
-    Copy { source: &'a Path, date: Option<i64> },
+    Copy { source: &'a Path, date: Option<i64>, link_workspace: bool },
     Link { source: &'a Path, target: &'a str, sha256: Option<&'a str> },
 }
 
@@ -279,7 +320,7 @@ fn publish_entry(
     let mut staged = None;
     let output_hash = entry.reserve(db, reference, || Ok(destination_metadata(destination)?.is_some()), || {
         match publication {
-            Publication::Copy { source, date: Some(date) } => {
+            Publication::Copy { source, date: Some(date), .. } => {
                 let (copy, edited) = stage_copy(source, parent, entry.sha256, Some(date))?;
                 let hash = edited.then(|| -> io::Result<_> {
                     Ok(manifest::OutputHash { sha256: plan::hash_file(&copy.0)?.0, capture_date: Some(date) })
@@ -311,7 +352,19 @@ fn publish_entry(
                         Err(error) => Err(error),
                     }
                 }
-                Publication::Copy { source, .. } => {
+                Publication::Copy { source, date: requested, link_workspace } => {
+                    if link_workspace && requested.is_none() && output_hash.is_none() {
+                        if !fs::symlink_metadata(source)?.is_file() || plan::hash_file(source)?.0 != expected {
+                            return Err(io::Error::other("Working file SHA-256 does not match the plan"));
+                        }
+                        // Unlike a staged copy, extraction has not synced these bytes yet.
+                        OpenOptions::new().write(true).open(source)?.sync_all()?;
+                        match fs::hard_link(source, destination) {
+                            Ok(()) => return Ok(Published::Copied),
+                            Err(error) if link_unavailable(&error) => {},
+                            Err(error) => return Err(error),
+                        }
+                    }
                     let date = output_hash.as_ref().and_then(|hash| hash.capture_date);
                     let copy = match staged {
                         Some(copy) => copy,
@@ -342,6 +395,16 @@ fn save_report(output: &Path, report: Value) -> io::Result<Value> {
 
 /// Save a JSON report under the first unused numbered name, without replacing files.
 pub fn persist_report(output: &Path, report: &Value) -> io::Result<PathBuf> {
+    persist_json(output, report, "takeout-report")
+}
+
+/// Save a local execution log without replacing an existing file.
+#[doc(hidden)]
+pub fn persist_execution_log(output: &Path, log: &Value) -> io::Result<PathBuf> {
+    persist_json(output, log, "takeout-execution")
+}
+
+fn persist_json(output: &Path, report: &Value, stem: &str) -> io::Result<PathBuf> {
     fs::create_dir_all(output)?;
     let (staged, mut file) = StagedCopy::new(output)?;
     plan::write_report(&mut file, report)?;
@@ -350,9 +413,9 @@ pub fn persist_report(output: &Path, report: &Value) -> io::Result<PathBuf> {
 
     for number in 1.. {
         let name = if number == 1 {
-            "takeout-report.json".to_owned()
+            format!("{stem}.json")
         } else {
-            format!("takeout-report-{number}.json")
+            format!("{stem}-{number}.json")
         };
         let path = output.join(name);
         match publish_staged(&staged, &path) {

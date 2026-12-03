@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+
+appdir=$(cd -- "$(dirname -- "$0")" && pwd) || exit 1
+id=org.takeouthelper.desktop
+
+register_launcher() (
+    image=${APPIMAGE:-}
+    data=${XDG_DATA_HOME:-${HOME:+$HOME/.local/share}}
+    [[ $image == /* && -x $image && $image != *[$'\001'-$'\037'$'\177']* && $data == /* ]] || exit 0
+
+    entry="$data/applications/$id.desktop"
+    icon="$data/icons/hicolor/256x256/apps/$id.png"
+    mkdir -p -- "${entry%/*}" "${icon%/*}" || exit 1
+    tmp=$(mktemp -- "${entry%/*}/.takeout-helper.XXXXXX") || exit 1
+    trap 'rm -f -- "$tmp" "${icon_tmp:-}"' EXIT
+    if [[ ! -e $icon && ! -L $icon ]]; then
+        icon_tmp=$(mktemp -- "${icon%/*}/.takeout-helper.XXXXXX") || exit 1
+        cat "$appdir/$id.png" > "$icon_tmp" || exit 1
+        ln -- "$icon_tmp" "$icon" || [[ -f $icon ]] || exit 1
+    fi
+
+    # The Exec argument is parsed twice: desktop string escapes, then Exec quoting.
+    exec_path=${image//%/%%}
+    exec_path=$(printf '%s' "$exec_path" | sed 's/["`$\\]/\\&/g; s/\\/\\\\/g') || exit 1
+    command=$(printf '%s' 'exec "$1"' | sed 's/["`$\\]/\\&/g; s/\\/\\\\/g') || exit 1
+    printf '[Desktop Entry]\nType=Application\nName=Takeout Helper\nExec=/bin/sh -c "%s" takeout-helper "%s"\nIcon=%s\nStartupWMClass=%s\nCategories=Graphics;\nTerminal=false\n' \
+        "$command" "$exec_path" "$id" "${id^}" > "$tmp" || exit 1
+    if [[ ! -e $entry && ! -L $entry ]]; then
+        ln -- "$tmp" "$entry" || [[ -f $entry ]] || exit 1
+    fi
+
+    # Nautilus metadata is optional; do not overwrite a manually assigned icon.
+    if command -v gio >/dev/null && command -v timeout >/dev/null &&
+        attrs=$(LC_ALL=C timeout 2s gio info -a metadata::custom-icon "$image" 2>/dev/null) &&
+        [[ $attrs != *'metadata::custom-icon:'* ]] &&
+        uri=$(LC_ALL=C timeout 2s gio info -- "$icon" 2>/dev/null | sed -n 's/^uri: //p') && [[ $uri == file://* ]]; then
+        timeout 2s gio set -t string "$image" metadata::custom-icon "$uri" 2>/dev/null || :
+    fi
+)
+
+register_launcher || printf 'Takeout Helper: could not register the desktop launcher.\n' >&2
+exec -a "$id" "$appdir/usr/bin/Takeout-Helper" "$@"

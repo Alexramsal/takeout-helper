@@ -1,0 +1,68 @@
+# Command-line reference
+
+Use the CLI with an extracted Takeout folder. The desktop app also accepts ZIPs; see the [desktop guide](desktop.md). Commands below use a prebuilt `takeout-helper` binary on your PATH. For a source build, see [Contributing](../CONTRIBUTING.md).
+
+## Read-only plan
+
+Point `plan` at an extracted Takeout folder. It inventories supported photo and video filenames, matches adjacent `<file>.json` or `<file>.supplemental-metadata.json` sidecars, and groups byte-identical media by SHA-256. `media_bytes` is the total before deduplication. For a matching sidecar, the report reads `photoTakenTime.timestamp` as Unix seconds. Missing, unreadable, oversized and invalid data produce a `null` timestamp and an explanatory `capture_status`. Other date sources can supply a fallback.
+
+Each `proposed_destination` is relative to the selected output directory. With a resolved capture timestamp, the format is `YYYY/MM/YYYY-MM-DD_HH-MM-SS_<filename>` in UTC. Otherwise it is `date-unknown/<filename>`. `proposed_album_destination` previews `Albums/<album>/<filename>` from the first folder under `Google Photos/` (or under the selected folder if it is already the photos root). Loose files and recognized annual buckets (`Photos from YYYY`, `Fotos de YYYY`, `YYYY`) have no album destination.
+
+`plan` chooses the first valid date: Takeout JSON, embedded EXIF `DateTimeOriginal`, standard JPEG XMP (`exif:DateTimeOriginal` or `xmp:CreateDate`), filename, then file modification time. EXIF is read from JPEG or TIFF headers; metadata reads are bounded to the first MiB. Filename dates use `YYYYMMDD_HHMMSS` or `YYYYMMDD-HHMMSS`, optionally preceded by `IMG_`, `VID_`, `PXL_`, or `DSC_`. Dates without a timezone are treated as UTC; explicit offsets are normalized to UTC. Modification time is a last-resort estimate; epoch or earlier values are treated as unknown. `capture_status` identifies the selected source or the JSON issue when no date is usable.
+
+New chronological copies use the same date priority as `plan`. On resume, `run --copy` retains registered chronological paths even if a better date becomes available. It reserves those paths before naming new copies and still checks their hashes. The preview does not read the destination manifest, so it may propose a different path for an already registered file.
+
+Within each layout, planned paths are compared case-insensitively. A later collision receives the first eight SHA-256 characters before the extension, plus a counter if needed. The plan does not check existing files in the destination or create directories or copies.
+
+```bash
+plan --input Takeout --output Fotos
+plan --input Takeout --output Fotos > takeout-report.json
+```
+
+The CLI prints the report to stdout and does not create or alter files in either folder. The shell redirection in the second example saves it in your current directory; run it outside the input folder.
+
+## Copy and verify
+
+```bash
+run --copy --input Takeout --output Fotos
+```
+
+This scans again and copies media to the chronological paths. Input and output directories must not overlap. Each copy is written into the destination filesystem, checked against the plan's SHA-256, then published without replacing an existing entry. Publication uses a hard link to the staged file or an atomic no-replace rename when hard links are unavailable. It never hard-links to the original. If neither operation is supported, it stops without publishing a partial file. Use a destination you control and do not modify it while copying.
+
+The command stops on the first error; previously published copies remain. Successful runs write the same JSON to stdout and to `takeout-report.json` in the output folder. If that path already exists, the report uses the first available numbered name (`takeout-report-2.json`, `takeout-report-3.json`, etc.). No existing report is replaced. If saving the report fails, verified copies remain and the command exits with an error; rerun to reuse them. Sidecars remain in the source; embedded metadata is not edited by default. Run the same command with the same input and output to resume. `takeout-manifest.sqlite` records the source path, destination, source SHA-256, output SHA-256 when different, and verification state for each copy. Matching registered files are rehashed and reused; unexpected or changed destination files are rejected. The JSON summary distinguishes `copied` and `reused`. An abrupt termination can leave a hidden `.takeout-*.partial` file; it is not reused.
+
+### Optional JPEG capture dates
+
+```bash
+run --copy --write-capture-date --input Takeout --output Fotos
+```
+
+Adds the resolved UTC capture date to missing EXIF and XMP blocks in new `.jpg` and `.jpeg` copies. Existing blocks are preserved byte for byte, even when they lack a date; other formats and JPEGs with unrecognized or oversized headers are copied unchanged. The option works with all layouts. Combined exports use the representative copy’s date for its album links.
+
+The original hash is checked before editing a temporary copy. `verify` checks the final published bytes. Existing registered copies are never retroactively edited; interrupted copies retain their originally reserved bytes and date. The manifest upgrades from version 1 on `run --copy`; this release can still verify version 1 without writing, but older binaries cannot open version 2 manifests.
+
+## Export albums
+
+```bash
+run --copy --layout albums --input Takeout --output Fotos
+```
+
+The default is `--layout chronological`. Album mode copies to the `proposed_album_destination` paths shown by `plan`. Files without an album are left in the source and counted as `skipped_without_album` in the report. Repeat the command with the same layout to resume. Album copies use the same SQLite integrity checks and no-replace rules as chronological copies.
+
+## Export chronologically and by album
+
+```bash
+run --copy --layout both --input Takeout --output Fotos
+```
+
+This mode keeps one chronological copy per distinct SHA-256, preferring a source entry with a known capture date when available. It uses the album paths from `plan` and prefers hard links to the verified chronological copy, never to the Takeout originals. If hard links are unavailable, it stages and verifies an independent copy of the chronological file, preserving any metadata added during export. The manifest's `album_memberships` table records each album path and its chronological destination. `verify` checks both types of entry. The combined report lists the actual `chronological_copy` for each source and counts new and reused album entries as `linked` and `reused_album_entries`.
+
+Use the same input and destination to resume; start with a new destination when switching from an album-only export. The report includes `copied_album_entries` when new album copies were needed. Allow extra disk space for those copies; the combined preview assumes hard links. Occupied paths are never replaced. Editing an exported hard link edits the shared exported file, so keep the exported media unchanged if you want `verify` to pass.
+
+## Verify an existing library
+
+```bash
+verify --output Fotos
+```
+
+Stop any active copy before verifying. The command opens the existing manifest in read-only mode and hashes each registered destination. JSON on stdout lists `ok`, `missing`, `changed`, `pending`, and `unreadable` results, with expected and actual SHA-256 where available. Exit code `0` means all entries are verified and match; `1` means the report contains issues; `2` means verification could not produce a report. It does not repair files, update the manifest, or inspect unregistered files. WAL-mode manifests are refused to avoid shared-memory writes.
