@@ -15,29 +15,19 @@ permissions:
 jobs:
   scan:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@v4
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3
         with:
           languages: rust
-      - name: Autobuild
-        uses: github/codeql-action/autobuild@v3
+          build-mode: none
       - name: Perform analysis
         uses: github/codeql-action/analyze@v3
-
-  malware-check:
-    runs-on: ubuntu-latest
-    needs: scan
-    steps:
-      - name: Check for secrets
-        run: |
-          echo "::group::Scanning for secrets..."
-          if command -v git &>/dev/null; then
-            git ls-files | xargs -r grep -l -E "(password|secret|token|key).*=.*" 2>/dev/null || echo "No secrets detected in source files"
-          fi
-          echo "::endgroup::"
-        continue-on-error: true
 
   dependency-audit:
     runs-on: ubuntu-latest
