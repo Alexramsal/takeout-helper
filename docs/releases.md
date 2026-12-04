@@ -48,6 +48,18 @@ bash desktop/appimage/package.sh "$TRUSTED_APPIMAGE" \
 
 `TRUSTED_APPIMAGE` must be a verified, executable x86-64 type-2 AppImage. The packaging script executes it to identify its runtime offset and reuses only the runtime bytes, not its application payload. Use an owned, previously verified local artifact.
 
+## Next beta: desktop actions at 1000 × 760
+
+Release note: The primary actions for preparing a Takeout and reviewing the export plan stay visible at the bottom of the window while you scroll. Text size is unchanged.
+
+The native CI workflow exercises this layout in WebKitGTK on Ubuntu. To run the same check locally with GTK 3, PyGObject, WebKitGTK 4.1 introspection, and a display:
+
+```bash
+/usr/bin/python3 desktop/tests/layout.py
+```
+
+Once native CI is green, run **Desktop release candidates** on the exact commit intended for publication. Keep the release in draft until the three candidate packages and their checksums pass the checks below. Do not reuse the previous beta's packages or replace its tag.
+
 ## Publish only after verification
 
 - Build from the same public source snapshot on all platforms. Do not copy private Git history, local logs, account paths, or unreviewed files into the public repository.
