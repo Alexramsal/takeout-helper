@@ -1,0 +1,11 @@
+# For a project site, this copy is under /takeout-helper/ and is not authoritative.
+# To apply these rules, serve this file at https://alexramsal.github.io/robots.txt.
+# If the host already has a robots.txt, merge the sitemap and preserve other policies.
+
+User-agent: *
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+Sitemap: https://alexramsal.github.io/takeout-helper/sitemap.xml
